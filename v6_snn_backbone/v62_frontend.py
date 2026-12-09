@@ -2,6 +2,8 @@
 import torch
 from torch.nn import functional as F
 
+from v4.detector import PointGroupNorm
+
 from .v62_model import Model as E48, TILES
 
 CHECKPOINT_SHA = "010a947eb744e569a53a339ce54b3527c5350ba72da3fc1ed88056cd07ad9cd7"
@@ -27,8 +29,17 @@ def committed_reference(previous, preview, spikes):
 
 
 class Model(E48):
+    overflow_limits = (640, 768, 896, 1024, 1280, 1536, 1792)
+
     def __init__(self, theta=THETA_BG):
         super().__init__(theta=theta)
+
+    def enable_inference_kernels(self):
+        super().enable_inference_kernels()
+        # E48 detection logits require PyTorch's native affine and rsqrt rounding.
+        for module in self.head.modules():
+            if type(module) is PointGroupNorm:
+                del module.forward
 
     def route_preview(self, image, state=None, fast=None):
         current = F.avg_pool2d(image.float(), 8)

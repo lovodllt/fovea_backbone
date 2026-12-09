@@ -195,7 +195,8 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
             with torch.cuda.graph(fast_graph):
                 fast = model.fast_step(image, state)
             nt = image.shape[-2]//32*(image.shape[-1]//32)
-            overflow_caps = sorted({overflow_capacity(n,nt) for n in range(513,nt+1)}) if overflow_graphs else []
+            limits = getattr(model, "overflow_limits", (768, 1024, 1536))
+            overflow_caps = sorted({k for k in (*limits, nt) if 512 < k <= nt}) if overflow_graphs else []
             buckets = {}
             if capture_frame is not None:
                 from .v61_runtime import postprocess_graph_candidates

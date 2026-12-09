@@ -295,7 +295,8 @@ def main(argv=None, *, frozen=None):
                     _=detector_topk(raw,rect)
             torch.cuda.current_stream(dev).wait_stream(side)
             total=(image.shape[-2]//32)*(image.shape[-1]//32)
-            caps=tuple(sorted({c for c in (768,1024,1536,total) if 512<c<=total}))
+            limits = getattr(model, "overflow_limits", (768, 1024, 1536))
+            caps=tuple(sorted({c for c in (*limits,total) if 512<c<=total}))
             whole=capture_v61_frame(model,image,state,rect,(*V61_BUCKETS,*caps))
             dense=torch.cuda.CUDAGraph()
             with torch.cuda.graph(dense):
