@@ -51,3 +51,9 @@ cd /data1/Data2Server/llt/project/fovea_backbone
 北京时间 12:12:44 完成首个 COCO 优化器更新。四卡真实探针耗时 123.6 秒，完成 288 步、18,432 图，吞吐 149.1 图/秒，各卡峰值 reserved 显存 10.75 GiB。正式运行 E1 已从 1 步推进到 129 步。按 2.34 步/秒、每轮 1,849 步及验证和存盘余量，COCO E24 初估于 17:30–17:50 完成。[探针回执](results/incoming/v6_v61_pretrain_probe.json) · [启动进度](results/incoming/v6_v61_pretrain_progress.json)
 
 COCO 蒸馏按 5,000 张 COCO val 的最低验证损失选择骨干 EMA，VisDrone-DET 微调按 548 张 val 的最高 AP 选择检测器 EMA。锁定后的检测器在 VisDrone-VID val 全部 7 段、2,846 帧做两种模式的官方评测。本机 `fovea-v61-official-score.service` 已按 [训练链身份](results/incoming/v6_v61_chain_identity.json) 启动，收到并核验对应预测包后生成 `results/v61_vid_official.json`。
+
+## 14:04 回传告警
+
+14:06 在原 tmux 窗口核实训练进程 `1191623` 和四个 worker 仍在运行，进度为 E9 第 257/1,849 批，共 15,049 步。E8 权重和曲线于 14:04 写入集群。本机 relay 始终监听。启动时只手动发送了进度，遗漏集群端的持续发送进程。
+
+已从同一训练链补传 [进度](results/incoming/v6_v61_pretrain_progress.json) 和 [COCO 验证曲线](results/incoming/v6_v61_pretrain_curves.json)。持续发送进程位于 `llt:v61-transfer`，独立部署在运行目录的 `transfer/`，提交 `2a2fe7c`。它只发送已变更的回执，未收到 HTTP 200 时继续重试。两轮自动接收分别为 14:08:51 的 15,369 步和 14:09:53 的 15,497 步。原训练进程继续执行。
