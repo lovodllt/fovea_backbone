@@ -149,6 +149,14 @@ class Model(Frontend):
             return E48.step(self, image, state, bucket, preview, return_features=return_features,
                             host_capacity=host_capacity, valid_rects=valid_rects)
         route = self.route_preview(image, state) if preview is None else preview
+        if state is not None and bucket is None:
+            # Exact eager/train dispatch has no padding and can keep raster order.
+            exact_ids = route.get("exact_ids")
+            if exact_ids is None:
+                exact_ids = torch.where(route["active"][0])[0][None]
+            else:
+                exact_ids = exact_ids.sort(dim=1).values
+            route = dict(route, exact_ids=exact_ids, compact_attention=True)
         features, back, info = self.forward_features(
             image, None if state is None else state["backbone"], bucket, route, host_capacity)
         self._commit_reference(back, None if state is None else state["backbone"], route, info["spikes"])

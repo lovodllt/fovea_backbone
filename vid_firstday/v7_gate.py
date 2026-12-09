@@ -41,7 +41,9 @@ def independent(model, device, dtype):
     import torch
     from v6_snn_backbone.v62_check import image_frame
     from v6_snn_backbone.v7_model import registered_reference
-    from .v7_reference import motion, mosaic
+    from v6_snn_backbone.v62_frontend import tile_foreground
+    from .v7_reference import (motion, mosaic, router_motion_checks, router_tile_checks,
+                               synthetic_router_checks)
     root = cfg.VID_VAL / 'sequences/uav0000086_00000_v'
     previous = None
     checks = {}
@@ -58,6 +60,17 @@ def independent(model, device, dtype):
             a, covered = mosaic(back['ref_low8'], back['tile_origin'], back['tile_stamp'], preview['camera_offset'])
             b, mask = registered_reference(back['ref_low8'], back['tile_origin'], back['tile_stamp'], preview['camera_offset'])
             checks['mosaic'] = bool(torch.equal(mask, covered) and torch.equal(a[covered.expand_as(a)], b[covered.expand_as(b)]))
+            if dtype == torch.float32:
+                # Compare the preview that the deployed Model actually consumes.
+                real_motion = router_motion_checks(back['low'], preview['cur8'],
+                    (preview['camera_delta'], preview['shift_index'], preview['shift_confidence']))
+                foreground = tile_foreground(previous['preds'], image.shape[2] // 32, image.shape[3] // 32)
+                real_tiles = router_tile_checks(back['ref_low8'], preview['cur8'], back['tile_origin'],
+                    back['tile_stamp'], preview['camera_offset'], foreground, model.theta,
+                    (preview['active'], preview['threshold'], preview['membrane']))
+                checks.update({f'router_real_{key}': value for key, value in (real_motion | real_tiles).items()})
+                checks.update({f'router_synthetic_{key}': value
+                               for key, value in synthetic_router_checks(device, model.theta).items()})
         count = None if previous is None else int(preview['active'].sum())
         output, state, info = model.step(image, previous, None, preview=preview, host_capacity=count, valid_rects=rect)
         from v6_snn_backbone.v62_reference import features_from_state

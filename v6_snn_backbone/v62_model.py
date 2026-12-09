@@ -201,18 +201,23 @@ class Model(V61):
         prior = torch.where((center_ok[..., None] & in_old)[..., None], aligned, current)
         return prior, pos, inside, center_ok
 
-    def _readout(self, query, prior, position, prior_pos, inside, valid):
+    def _readout(self, query, prior, position, prior_pos, inside, valid, *, compact=False):
         b, k = valid.shape
         old_mask = (~inside).reshape(b * k, 9)
-        mask = torch.cat((~valid, valid.any(1, keepdim=True)), 1)
-        sentinel = query.new_zeros((b, 1, 384))
+        if not compact:
+            mask = torch.cat((~valid, valid.any(1, keepdim=True)), 1)
+            sentinel = query.new_zeros((b, 1, 384))
         for block in self.stage32:
             q = block.norm_self(query)
             qk = q + position
-            query = query + block.self_attn(
-                qk, torch.cat((qk, sentinel), 1), torch.cat((q, sentinel), 1),
-                key_padding_mask=mask, need_weights=False,
-            )[0]
+            if compact:
+                attended = block.self_attn(qk, qk, q, need_weights=False)[0]
+            else:
+                attended = block.self_attn(
+                    qk, torch.cat((qk, sentinel), 1), torch.cat((q, sentinel), 1),
+                    key_padding_mask=mask, need_weights=False,
+                )[0]
+            query = query + attended
             memory = block.norm_mem(prior)
             q = (block.norm_cross(query) + position).reshape(b * k, 1, 384)
             cross = block.cross_attn(
@@ -233,20 +238,23 @@ class Model(V61):
         if ids.shape[1]:
             sample = self._gather(obs, ids)
             prior, pos, inside, trusted = self._history(obs, memory, ids, h, w, motion, cold, position_table)
-            readout = self._readout(sample, prior, pos[:, :, 4], pos, inside, valid)
+            compact = motion is not None and motion.get("compact_attention", False)
+            readout = self._readout(sample, prior, pos[:, :, 4], pos, inside, valid, compact=compact)
             if cold:
                 det = readout.transpose(1, 2).reshape(b, 384, h, w)
             else:
                 previous = prior[:, :, 4]
-                if direct:
+                if direct and not compact:
                     from .v62_history import update_memory
                     update_memory(memory, sample, previous, ids, valid, trusted)
-                    self._direct_write(det, readout.reshape(-1, 384, 1, 1), ids, valid, 1)
                 else:
                     alpha = (.4 + .6 * (1 - F.cosine_similarity(sample, previous, dim=-1))).clamp(.4, 1)
                     alpha = torch.where(trusted, alpha, 1.).unsqueeze(-1)
                     updated = torch.lerp(previous, sample, alpha.to(sample.dtype))
                     memory = self._write(memory, ids, updated, valid)
+                if direct:
+                    self._direct_write(det, readout.reshape(-1, 384, 1, 1), ids, valid, 1)
+                else:
                     det = self._write(flat(det), ids, readout, valid).transpose(1, 2).reshape_as(det)
         caches = {"c4_down": down4, "c4_blocks": {str(i): v for i, v in enumerate(blocks4)},
                   "c5_down": down5, "c5_blocks": {str(i): v for i, v in enumerate(blocks5)},
