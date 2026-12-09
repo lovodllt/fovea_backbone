@@ -157,7 +157,7 @@ def score_results(args, meta, sequences):
     temp.replace(args.output/'status.json')
 
 
-def main():
+def main(argv=None, *, frozen=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--vid-root',type=Path,required=True)
     parser.add_argument('--checkpoint',type=Path)
@@ -174,7 +174,7 @@ def main():
     architecture_args(parser)
     phase.add_argument('--inference-only',action='store_true')
     phase.add_argument('--score-only',action='store_true')
-    args=parser.parse_args()
+    args=parser.parse_args(argv)
     sequences=list_sequences(args.vid_root)
     annotations=args.vid_root/'annotations'
     if {p.stem for p in annotations.glob('*.txt')} != {n for n,_ in sequences}:
@@ -209,12 +209,17 @@ def main():
     torch.set_num_threads(1)
     source_key=f'{args.architecture}_sources'
     sources=v62_sources() if v62 else v61_sources()
-    if ck['identity'][source_key] != sources:
+    if frozen is None and ck['identity'][source_key] != sources:
         raise ValueError(f'{args.architecture} detector source mismatch')
     from .v61_model import enable_deployment
+    theta = THETA
     if v62:
         from .v62_model import Model, topk_static as detector_topk
-        model=Model(theta=THETA)
+        if frozen is not None:
+            from .v62_frontend import Model, THETA_BG
+            frozen(args, ck)
+            theta = THETA_BG
+        model=Model(theta=theta)
     else:
         model=model_for_v61(theta=THETA)
         detector_topk=topk_static
@@ -248,9 +253,9 @@ def main():
     rows=[]
     meta={'status':'incomplete','checkpoint_sha256':args.checkpoint_sha256,
           'ema_state_sha256':args.state_sha256,'checkpoint_identity':ck.get('identity'),
-          'checkpoint_epoch':ck.get('epoch'),'det_best_metadata':best,'theta':THETA,'fixed_threshold_not_tuned_on_vid':True,
+          'checkpoint_epoch':ck.get('epoch'),'det_best_metadata':best,'theta':theta,'fixed_threshold_not_tuned_on_vid':True,
           'architecture':args.architecture, f'{args.architecture}_graph_library_sha256':digest(v61_library()),
-          'model_source_sha256':digest(Path(__file__).with_name(f'{args.architecture}_model.py')),
+          'model_source_sha256':digest(Path(__file__).with_name(f'{args.architecture}_model.py' if frozen is None else 'v62_frontend.py')),
           'shallow_source_sha256':digest(Path(__file__).with_name('modern_shallow.py')),
           'gpu':torch.cuda.get_device_name(dev),'batch':1,'precision':'BF16 autocast',
           'full_high_reference':None if full_high is None else {
@@ -263,6 +268,9 @@ def main():
               'schedule':'one paired timing on every event frame, alternating order'},
           'scope':'decoded host RGB to original CPU boxes; JPEG read and disk writes excluded',
           'sequence_counts':{name:len(frames) for name,frames in sequences},'errors':[]}
+    if frozen is not None:
+        meta.update(frozen.identity, fixed_threshold_not_tuned_on_vid=False,
+                    theta_source="fixed across videos; selected on seven 64-frame VID gate windows")
     def save():
         meta['summary']=summarize(rows)
         tmp=args.output/'status.json.tmp'

@@ -105,6 +105,30 @@ def score(archive, output, workers, expansion=None, chain_sha256=None, architect
                 raise ValueError(
                     f"{version} prediction sources do not match its own deployment and training chain"
                 )
+        frozen = version == "v62_frozen_frontend"
+        if frozen:
+            gate = json.loads((work / "chain_identity.json").read_text())
+            deployment = status["frozen_deployment"]
+            if (
+                chain_sha256 is None
+                or status.get("architecture") != "v62"
+                or status.get("checkpoint_epoch") != 48
+                or best.get("epoch") != 48
+                or status.get("batch") != 1
+                or status.get("precision") != "BF16 autocast"
+                or "5090" not in status.get("gpu", "")
+                or deployment.get("release") != version
+                or not deployment.get("sources")
+                or deployment.get("checkpoint_sha256") != manifest["checkpoint_sha256"]
+                or deployment.get("ema_state_sha256") != manifest["state_sha256"]
+                or deployment.get("graph_library_sha256") != status.get("v62_graph_library_sha256")
+                or status.get("theta") != deployment.get("theta")
+                or gate.get("frozen_deployment") != deployment
+                or any(not re.fullmatch(r"[0-9a-f]{64}", gate.get(key, ""))
+                       or gate[key] != status.get(key)
+                       for key in ("gate_sha256", "gemini_review_sha256"))
+            ):
+                raise ValueError("Frozen V6.2 scoring identity mismatch")
         if version == "v62":
             from project_config import V62_BACKBONE_SHA, V62_EPOCHS, V62_VAL_INTERVAL
 
@@ -212,6 +236,7 @@ def score(archive, output, workers, expansion=None, chain_sha256=None, architect
             "v61_graph_library_sha256": status.get("v61_graph_library_sha256"),
             **({"v62_graph_library_sha256": status["v62_graph_library_sha256"],
                 "code_revision": gate["code_revision"]} if version=="v62" else {}),
+            **(gate if frozen else {}),
             "validation_source": audit["provenance"],
             "validation_revision": audit["revision"],
             "first_jpeg_sha256": frames,
@@ -278,7 +303,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, nargs="?")
     parser.add_argument("--wait-chain-sha256")
-    parser.add_argument("--architecture", choices=("v61","v62","modern"))
+    parser.add_argument("--architecture", choices=("v61", "v62", "modern", "v62_frozen_frontend"))
     parser.add_argument("--inbox", type=Path, default=LOCAL_INBOX)
     parser.add_argument("--poll-seconds", type=int, default=30)
     parser.add_argument("--output", required=True, type=Path)

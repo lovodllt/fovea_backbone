@@ -91,7 +91,7 @@ def add_summary(report):
 
 
 def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, channels_last=False,
-         overflow_graphs=False, architecture=None, audit_video=None, model_options=None, single_graph=False, inspect_buckets=None, failure_profile=None, capture_frame=None, inspect_frame=None, initialize=None, stability_check=None):
+         overflow_graphs=False, architecture=None, audit_video=None, model_options=None, single_graph=False, inspect_buckets=None, failure_profile=None, capture_frame=None, inspect_frame=None, initialize=None, stability_check=None, theta=THETA):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--vid-root', type=Path, required=True)
     p.add_argument('--checkpoint', type=Path, required=True)
@@ -101,7 +101,7 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
     p.add_argument('--output', type=Path, required=True)
     args = p.parse_args()
     report = {'status':'incomplete', 'phase':'setup', 'frames':[], 'errors':[],
-        'theta':THETA, 'theta_source':'locked 7-pair calibration', 'precision':'BF16 autocast',
+        'theta':theta, 'theta_source':'locked 7-pair calibration', 'precision':'BF16 autocast',
         'overflow_graphs':overflow_graphs,
         'scope':'decoded host RGB through preprocessing, model, topk, NMS and CPU boxes',
         'disclaimer':'V6 head is untrained; measure equal Full candidate NMS control separately.'}
@@ -134,7 +134,7 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
         full.load_state_dict(ck['model'], strict=True)
         full.to(dev).eval()
         torch.manual_seed(SEED)
-        model = model_class(theta=THETA, **(model_options or {})).to(dev).eval()
+        model = model_class(theta=theta, **(model_options or {})).to(dev).eval()
         if architecture not in ('v61', 'v62'):
             raise ValueError('Use the versioned V6 gate entry')
         if initialize is not None:
