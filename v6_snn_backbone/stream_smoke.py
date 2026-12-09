@@ -188,7 +188,7 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
             overflow_caps = sorted({overflow_capacity(n,nt) for n in range(513,nt+1)}) if overflow_graphs else []
             buckets = {}
             if capture_frame is not None:
-                from .v61_runtime import materialize_candidates
+                from .v61_runtime import postprocess_graph_candidates
                 capacities = (*V61_BUCKETS,*overflow_caps)
                 whole = capture_frame(model, image, state, rect, capacities)
                 if inspect_frame is not None:
@@ -279,8 +279,8 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
                             if whole_graph.launches - launches_before != 1:
                                 raise RuntimeError('V6.1 complete-frame path must issue one host graph launch')
                             cand = fcandidates if control else own
-                            materialize = materialize_static if control else materialize_candidates
-                            pred = postprocess_candidates(materialize(cand), [g])[0]
+                            pred = (postprocess_candidates(materialize_static(cand), [g])[0]
+                                    if control else postprocess_graph_candidates(cand, g))
                             return None, None, inf, own, pred
                         route_graph.replay()
                         active = int(route['active_count'].item())

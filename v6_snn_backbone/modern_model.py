@@ -7,9 +7,9 @@ from torch.nn import functional as F
 
 
 class Model(ZeroModel):
-    def __init__(self,theta=.05,classes=10,expansion=3):
+    def __init__(self,theta=.05,classes=10,expansion=3,downsample=torch.nn.Conv2d):
         super().__init__(theta=theta,classes=classes)
-        self.shallow=ModernShallow(theta=theta,expansion=expansion)
+        self.shallow=ModernShallow(theta=theta,expansion=expansion,downsample=downsample)
 
     def feature_update(self,image,backbone_state,preview,exact_ids):
         """One exact-K warm backbone step; graph caller supplies all live IDs."""

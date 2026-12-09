@@ -44,14 +44,22 @@ if triton is not None:
         tl.store(DEST+b*S0+ch*S1+yy*S2+xx*S3,value,mask=(o<total)&live)
 
 
+class V61Downsample(nn.Conv2d):
+    def _conv_forward(self, x, weight, bias):
+        if x.is_cuda and x.dtype==torch.float32 and not torch.is_autocast_enabled('cuda'):
+            # Dense maps and compact tiles use the same FP32 cuDNN layout.
+            x,weight=x.contiguous(),weight.contiguous()
+        return super()._conv_forward(x,weight,bias)
+
+
 class Model(ModernModel):
     def __init__(self,theta=.05,classes=10):
-        super().__init__(theta=theta,classes=classes,expansion=3)
+        super().__init__(theta=theta,classes=classes,expansion=3,downsample=V61Downsample)
         del self.in16,self.in32,self.stage16
-        self.c4_down=nn.Conv2d(192,256,2,stride=2)
+        self.c4_down=V61Downsample(192,256,2,stride=2)
         self.c4_norm=PointGroupNorm(256)
         self.c4_blocks=nn.ModuleList([ModernBlock(256,3) for _ in range(4)])
-        self.c5_down=nn.Conv2d(256,384,2,stride=2)
+        self.c5_down=V61Downsample(256,384,2,stride=2)
         self.c5_norm=PointGroupNorm(384)
         self.c5_blocks=nn.ModuleList([ModernBlock(384,3) for _ in range(2)])
         # self.stage32 retains two 384-channel, 8-head residual attention blocks.
@@ -72,7 +80,7 @@ class Model(ModernModel):
         ax=(x.float()+.5)[...,None]*frequency
         return torch.cat((ay.sin(),ay.cos(),ax.sin(),ax.cos()),-1).to(dtype)
 
-    def _memory_neighborhood(self,memory,ids,height,width):
+    def _memory_neighborhood(self,memory,ids,height,width,position_table=None):
         b,k=ids.shape;c=memory.shape[-1]
         y,x=ids//width,ids%width
         yy=y[...,None]+self.neighbor_dy
@@ -80,14 +88,16 @@ class Model(ModernModel):
         inside=(yy>=0)&(yy<height)&(xx>=0)&(xx<width)
         idx=yy.clamp(0,height-1)*width+xx.clamp(0,width-1)
         values=memory.gather(1,idx.flatten(1)[...,None].expand(-1,-1,c)).reshape(b,k,9,c)
-        position=self._sincos(yy,xx,values.dtype,height,width)
+        position=(self._sincos(yy,xx,values.dtype,height,width) if position_table is None
+                  else position_table[idx])
         return values,position,inside
 
-    def _attention(self,c5,old,ids,valid,height,width,*,direct=False):
+    def _attention(self,c5,old,ids,valid,height,width,*,direct=False,position_table=None):
         b,k=ids.shape
         query=self._gather(c5.flatten(2).transpose(1,2),ids)
-        position=self._sincos(ids//width,ids%width,query.dtype,height,width)
-        prior,prior_pos,inside=self._memory_neighborhood(old,ids,height,width)
+        position=(self._sincos(ids//width,ids%width,query.dtype,height,width) if position_table is None
+                  else position_table[ids])
+        prior,prior_pos,inside=self._memory_neighborhood(old,ids,height,width,position_table)
         old_values=prior.reshape(b*k,9,384)
         old_keys=(prior+prior_pos).reshape(b*k,9,384)
         old_mask=(~inside).reshape(b*k,9)
@@ -145,7 +155,7 @@ class Model(ModernModel):
             return torch.where(valid.reshape(-1,1,1,1),patches,torch.zeros_like(patches))
         return read_masked_core(field,ids,valid,tile)
 
-    def _deep(self,c3,back,ids,valid,cold):
+    def _deep(self,c3,back,ids,valid,cold,*,position_table=None):
         b,_,h8,w8=c3.shape;h16,w16=h8//2,w8//2;th,tw=h16//2,w16//2
         k=ids.shape[1]
         direct=(not cold and getattr(self,'_v61_direct',False) and c3.is_cuda and not torch.is_grad_enabled())
@@ -173,7 +183,8 @@ class Model(ModernModel):
                 down5=self._direct_write(down5,update,ids,valid,1) if direct else self.shallow._write_core(down5,update,ids,valid,1)
                 blocks5=(self._direct_stage(self.c5_blocks,down5,blocks5,ids,valid,1) if direct else
                          self.shallow._stage(self.c5_blocks,down5,blocks5,ids,valid,1,False))
-        if k:memory=self._attention(blocks5[-1],memory,ids,valid,th,tw,direct=direct)
+        if k:memory=self._attention(blocks5[-1],memory,ids,valid,th,tw,direct=direct,
+                                    position_table=position_table)
         c4=blocks4[-1]
         c5=memory.transpose(1,2).reshape(b,384,th,tw)
         caches={'c4_down':down4,'c4_blocks':{str(i):v for i,v in enumerate(blocks4)},
@@ -198,12 +209,12 @@ class Model(ModernModel):
              'cold':cold,'shift_index':preview['shift_index'],'threshold_used':preview.get('threshold')}
         return features,back,out
 
-    def deep_from_committed(self,image,back,preview,ids,valid,bucket):
+    def deep_from_committed(self,image,back,preview,ids,valid,bucket,*,position_table=None):
         """Single full-bucket deep pass after the eight shallow graph barriers."""
         if image.shape[0]!=1 or ids.ndim!=2 or ids.shape!=valid.shape:
             raise ValueError('B1 and matching ids/valid required')
         sh=_decode_stream_tree(back['shallow']);c3=sh['blocks3'][-1]
-        features,caches=self._deep(c3,back,ids,valid,False)
+        features,caches=self._deep(c3,back,ids,valid,False,position_table=position_table)
         b,_,h,w=image.shape;n=(h//32)*(w//32);k=ids.shape[1]
         scratch=n+torch.arange(k,device=image.device)[None,:]
         address=torch.where(valid,ids,scratch.expand(b,-1))

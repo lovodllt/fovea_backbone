@@ -22,7 +22,7 @@ V61_ROUTES = ("v61_model.py", "v61_runtime.py")
 
 def v61_sources():
     root = Path(__file__).resolve().parent
-    names = (*V61_ROUTES, *SHARED_SOURCES, "v61_reference.py")
+    names = (*V61_ROUTES, *SHARED_SOURCES, "v61_reference.py", "modern_check.py")
     names += tuple(name for name in ("v61_conditional.py", "v61_conditional.cu") if (root / name).exists())
     actual = {name: file_sha256(root / name) for name in names}
     actual["project_config.py"] = file_sha256(root.parent / "project_config.py")

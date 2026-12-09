@@ -296,7 +296,7 @@ def overflow_graph(device):
     return {'status':'run','cases':cases,'passed':all(z['passed'] for z in cases)}
 
 
-def shallow_dense_reference(shallow,rgb,old,active):
+def shallow_dense_reference(shallow,rgb,old,active,*,contiguous_down=False):
     """Independent full-grid convolution per layer; commit only active tiles."""
     def pn(x,layer):
         pixels=x.permute(0,2,3,1);z=pixels if pixels.dtype==torch.float64 else pixels.float()
@@ -320,7 +320,12 @@ def shallow_dense_reference(shallow,rgb,old,active):
     stages2=[];field=stem
     for i,layer in enumerate(shallow.blocks2):
         value=block(field,layer);field=select(value,None if old is None else old['blocks2'][i],8);stages2.append(field)
-    down=pn(conv(field,shallow.down),shallow.down_norm)
+    if contiguous_down:
+        layer=shallow.down
+        down=F.conv2d(field.contiguous(),layer.weight.contiguous(),layer.bias,stride=2)
+    else:
+        down=conv(field,shallow.down)
+    down=pn(down,shallow.down_norm)
     down=select(down,None if old is None else old['down'],4)
     stages3=[];field=down
     for i,layer in enumerate(shallow.blocks3):

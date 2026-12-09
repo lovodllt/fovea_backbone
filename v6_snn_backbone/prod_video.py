@@ -18,7 +18,7 @@ import torch
 
 from .modern_checkpoint import (architecture_args, model_for_v61, v61_sources, capture_v61_frame, v61_library)
 from .smoke import capture, clone_tree, copy_tree, digest, percentile
-from .v61_runtime import materialize_candidates
+from .v61_runtime import postprocess_graph_candidates
 from stage1.train import state_sha
 from v3.data import eval_geometry, prepare_rgb
 from v4.decode import topk_static, materialize_static, postprocess_candidates
@@ -330,9 +330,8 @@ def main():
                                         if graph.launches-launches_before != 1:
                                             raise RuntimeError('V6.1 complete frame issued unexpected graph launch count')
                                         active=None;tiles=info['active'].numel();bucket=None;fallback=False
-                                    candidates=materialize_candidates(cand)
-                                    pred=postprocess_candidates(candidates,[geometry])[0]
-                                    return pred,active,tiles,info,bucket,fallback,len(candidates[0]['scores'])
+                                    pred=postprocess_graph_candidates(cand,geometry)
+                                    return pred,active,tiles,info,bucket,fallback,cand
                                 def baseline_inference():
                                     image.copy_(prepare_rgb(torch.from_numpy(rgb).to(dev),geometry))
                                     full_graph.replay()
@@ -344,10 +343,11 @@ def main():
                                 baseline_first=paired and paired_ordinal%2==0
                                 if baseline_first:
                                     full_ms,(full_pred,full_count)=sync_time(dev,baseline_inference)
-                                elapsed,(pred,active,tiles,info,bucket,fallback,candidate_count)=sync_time(dev,inference)
+                                elapsed,(pred,active,tiles,info,bucket,fallback,cand)=sync_time(dev,inference)
                                 if paired and not baseline_first:
                                     full_ms,(full_pred,full_count)=sync_time(dev,baseline_inference)
                                 # Counters are transferred after both service intervals.
+                                candidate_count=int(torch.cat([level['valid'][0] for level in cand]).sum().item())
                                 dropped=None if info is None else int(info['dropped'].item())
                                 if dropped:raise RuntimeError('active tiles lost')
                                 if mode=='event':

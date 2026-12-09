@@ -85,7 +85,10 @@ def deep_reference(model, c3, old, active):
     for stage, side in [('c4', 2), ('c5', 1)]:
         dn, bn = stage + '_down', stage + '_blocks'
         conv = getattr(model, dn)
-        value = F.conv2d(field, conv.weight, conv.bias, stride=2)
+        weight = conv.weight
+        if field.is_cuda and field.dtype==torch.float32:
+            field,weight=field.contiguous(),weight.contiguous()
+        value = F.conv2d(field, weight, conv.bias, stride=2)
         field = _commit(_point_norm(value, getattr(model, stage+'_norm')),
                         None if old is None else old[dn], active, side)
         caches[dn] = field
@@ -138,7 +141,8 @@ def fullframe_crosscheck(device, first, second, dtype=torch.float32, target_hw=(
     old = cold['backbone']
     th,tw = y.shape[-2]//32, y.shape[-1]//32
     all_live = torch.ones(1,th*tw,device=device,dtype=torch.bool)
-    first_gold = shallow_dense_reference(m.shallow,x,None,all_live)
+    contiguous_down = dtype==torch.float32 and device.type=='cuda'
+    first_gold = shallow_dense_reference(m.shallow,x,None,all_live,contiguous_down=contiguous_down)
     _,first_deep = deep_reference(m,first_gold['c3'],None,all_live)
     errors = {'cold_deep': _differences(_deep_fields(old),_deep_fields(first_deep))}
     preview = m.route_preview(y,cold)
@@ -151,7 +155,7 @@ def fullframe_crosscheck(device, first, second, dtype=torch.float32, target_hw=(
     for i in range(8):
         m.shallow.update_stage_masked(i,y,staged,ids,torch.ones_like(ids,dtype=torch.bool))
     features,new,info = m.deep_from_committed(y,back,preview,ids,torch.ones_like(ids,dtype=torch.bool),None)
-    shallow = shallow_dense_reference(m.shallow,y,first_gold,active)
+    shallow = shallow_dense_reference(m.shallow,y,first_gold,active,contiguous_down=contiguous_down)
     local = _decode_stream_tree(new['shallow'])
     errors['warm_shallow'] = _differences(local,{k:shallow[k] for k in ('stem','down','c2','c3')})
     for group in ('blocks2','blocks3'):

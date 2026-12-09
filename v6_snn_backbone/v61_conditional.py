@@ -115,6 +115,10 @@ def capture_frame(model,image,state,rect,capacities,*,library,mark=None):
     back=state['backbone']
     sh=_decode_stream_tree(back['shallow'])
     saved=clone_tree(state)
+    th,tw=h//32,w//32
+    grid_ids=torch.arange(n,device=dev)
+    # The graph reuses the same 2D grid for every frame and capacity.
+    position_table=model._sincos(grid_ids//tw,grid_ids%tw,back['memory32'].dtype,th,tw)
     def stamp(label):
         if mark is not None:mark(label)
     route_graph,route=_record_keep(lambda:model.route_preview(image,state),dev)
@@ -149,7 +153,8 @@ def capture_frame(model,image,state,rect,capacities,*,library,mark=None):
                 for stage,name in enumerate(STAGES):
                     if k:model.shallow.update_stage_masked(stage,image,sh,ids,valid)
                     stamp(name)
-                features,updated,info=model.deep_from_committed(image,back,route,ids,valid,cap)
+                features,updated,info=model.deep_from_committed(
+                    image,back,route,ids,valid,cap,position_table=position_table)
                 copy_tree(back,updated)
                 stamp('deep')
                 if k and cap<=512:
@@ -185,5 +190,5 @@ def capture_frame(model,image,state,rect,capacities,*,library,mark=None):
             graphs.append(graph);results.append(info)
     copy_tree(state,saved)
     parent=FrameGraph(library,route_graph,graphs,route['active_count'],caps,
-                      keepalive=(model,image,state,rect,route,diag,candidates,sh,results,saved,prototype))
+                      keepalive=(model,image,state,rect,route,diag,candidates,sh,results,saved,prototype,position_table))
     return parent,candidates,diag

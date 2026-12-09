@@ -31,7 +31,7 @@ class ModernShallow(ProdShallow):
     preview['exact_ids'] must be unique, in bounds and contain only active IDs.
     Dynamic eager fallback compacts activity and may synchronize the host.
     """
-    def __init__(self,widths=(96,192),theta=.05,leak=.75,expansion=3):
+    def __init__(self,widths=(96,192),theta=.05,leak=.75,expansion=3,downsample=nn.Conv2d):
         # Use nn.Module init directly, avoid instantiating the legacy stem.
         nn.Module.__init__(self)
         if tuple(widths)!=(96,192):raise ValueError('modern widths fixed to (96,192)')
@@ -39,7 +39,7 @@ class ModernShallow(ProdShallow):
         self.theta,self.leak=theta,leak
         self.stem=nn.Conv2d(3,96,4,stride=4)
         self.stem_norm=PointGroupNorm(96)
-        self.down=nn.Conv2d(96,192,2,stride=2)
+        self.down=downsample(96,192,2,stride=2)
         self.down_norm=PointGroupNorm(192)
         self.blocks2=nn.ModuleList([ModernBlock(96,expansion) for _ in range(3)])
         self.blocks3=nn.ModuleList([ModernBlock(192,expansion) for _ in range(3)])
