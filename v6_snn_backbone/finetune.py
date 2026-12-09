@@ -530,7 +530,7 @@ def train(args, rank, device):
             seen += len(rows)
             if rank == 0:
                 ema_tick(ema_params, model_params)
-                if i % 32 == 0:
+                if i == 1 or i % 32 == 0:
                     atomic_json(
                         args.out / "progress.json",
                         dict(epoch=epoch, step=i, updates=update, images=EFFECTIVE * i),
@@ -580,6 +580,10 @@ def train(args, rank, device):
                     updates=update,
                     rng=rng,
                 ),
+            )
+            atomic_json(
+                args.out / "curves.json",
+                [json.loads(line) for line in history.read_text().splitlines() if line],
             )
         if epoch % 3 == 0:
             shared_validation(ema, val, args, epoch, identity, device, rank)

@@ -21,6 +21,7 @@ from v6_snn_backbone.modern_checkpoint import architecture_args, v61_sources, v6
 
 
 from project_config import COCO, DET, DET_STEPS_PER_EPOCH, EPOCHS, GPU_COUNT, PROBE_SECONDS, SPEED_TARGET, TEACHER, VID_VAL
+DET_FREE_MARGIN_MIB = 3072
 
 def sha(path):
     h=hashlib.sha256()
@@ -35,7 +36,7 @@ def atomic(path, data):
     tmp.write_text(json.dumps(data,indent=2,allow_nan=False)+'\n'); os.replace(tmp,path)
 
 
-def admit(indices, exclusive, lockroot):
+def admit(indices, exclusive, lockroot, *, det_training=False, required_bytes=None):
     lockroot.mkdir(parents=True,exist_ok=True)
     while True:
         rows=[]
@@ -57,7 +58,14 @@ def admit(indices, exclusive, lockroot):
                 a=w[-1]; cur=now.get(a['uuid'])
                 if cur is None or cur['index'] != a['index'] or not admission([cur]): raise RuntimeError('changed GPU admission')
                 if exclusive and (cur['used']>128 or cur['util']>5): raise RuntimeError('exclusive card changed')
-                busy=max(max(r['used'] for r in w),cur['used']); cap=.97 if busy<=128 else .5-(busy+512)/cur['total']
+                if det_training:
+                    free=min(cur['free'], *(r['free'] for r in w))
+                    cap=min(.97,(free-DET_FREE_MARGIN_MIB)/cur['total'])
+                    if required_bytes and cap*cur['total']*(1<<20)<required_bytes.get(cur['index'],0):
+                        raise RuntimeError('current free memory is below the DET probe peak')
+                else:
+                    busy=max(max(r['used'] for r in w),cur['used'])
+                    cap=.97 if busy<=128 else .5-(busy+512)/cur['total']
                 if cap<=0: raise RuntimeError('insufficient share')
                 caps.append(cap)
             return windows,caps,locks
@@ -66,13 +74,16 @@ def admit(indices, exclusive, lockroot):
             time.sleep(5)
 
 
-def run_job(name,cmd,indices,exclusive,root,env):
-    windows,caps,locks=admit(indices,exclusive,root/'gpu_locks')
+def run_job(name,cmd,indices,exclusive,root,env,*,required_bytes=None):
+    is_det=name in ('finetune_probe','finetune')
+    windows,caps,locks=admit(indices,exclusive,root/'gpu_locks',det_training=is_det,
+                           required_bytes=required_bytes)
     job=root/'jobs'/name; job.mkdir(parents=True,exist_ok=True)
     uuids=[w[0]['uuid'] for w in windows]
     e=dict(os.environ,**env,CUDA_VISIBLE_DEVICES=','.join(uuids),PROD_MEMORY_FRACTIONS=','.join(map(str,caps)),
            OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',PYTHONUNBUFFERED='1')
-    atomic(job/'admission.json',{'time':time.time(),'gpus':indices,'uuids':uuids,'caps':caps,'samples':windows,'exclusive_requested':exclusive,'command':cmd})
+    atomic(job/'admission.json',{'time':time.time(),'gpus':indices,'uuids':uuids,'caps':caps,'samples':windows,'exclusive_requested':exclusive,'command':cmd,
+                                'free_margin_mib':DET_FREE_MARGIN_MIB if is_det else None})
     try:
         with (job/'stdout.log').open('ab') as log:
             before=observations=stop=thread=None
@@ -121,12 +132,18 @@ def main():
     architecture_args(p)
     p.add_argument('--gate-max-age',type=int,default=3600);p.add_argument('--workers',type=int,default=2)
     p.add_argument('--octave',default='octave')
+    p.add_argument('--det-only',action='store_true')
     a=p.parse_args()
+    # Launch-only guard. The original chain identity must remain byte-identical.
+    det_only=vars(a).pop('det_only')
     root=Path(a.run).resolve();root.mkdir(parents=True,exist_ok=True)
     gate=Path(a.gate); source=json.loads(gate.read_text())
     age=time.time()-gate.stat().st_mtime
     existing=root/'chain_identity.json'
     prior=json.loads(existing.read_text()) if existing.exists() else None
+    pre=root/'pretrain'
+    if det_only and (prior is None or not (pre/'COMPLETE.json').is_file()):
+        raise ValueError('--det-only requires the existing completed COCO chain')
     if sha(gate)!=a.gate_sha256 or any(source.get(k) is not True for k in ('passed','exclusive','math_pass')) or source.get('dropped') != 0 or (prior is None and not 0<=age<=a.gate_max_age): raise ValueError('fresh passed, exclusive, zero-drop production gate SHA/age required')
     stream_path=gate.parent/f'v6_{a.architecture}_stream.json'
     stream=json.loads(stream_path.read_text())
@@ -165,15 +182,18 @@ def main():
     # A resume must preserve the digest watched by the workstation scorer.
     if prior is None:
         atomic(root/'chain_identity.json',chain_identity)
-    pre=root/'pretrain'; probe=root/'pretrain_probe'
+    probe=root/'pretrain_probe'
     arch_args=['--architecture',a.architecture]
-    base=arch_args+['--data-root',a.coco_root,'--weights',a.teacher,'--workers',str(a.workers)]
-    if not (probe/'probe.json').exists():
-        run_job('pretrain_probe',torchrun+['-m','v6_snn_backbone.pretrain','--mode','preflight_probe','--probe-seconds',str(PROBE_SECONDS),'--out',str(probe)]+base,a.gpus,False,root,env)
-    check_probe(probe/'probe.json')
-    cmd=torchrun+['-m','v6_snn_backbone.pretrain','--mode','train','--out',str(pre)]+base
-    if (pre/'last.pt').exists():cmd+=['--resume']
-    if not (pre/'COMPLETE.json').exists(): run_job('pretrain',cmd,a.gpus,False,root,env)
+    if not (pre/'COMPLETE.json').exists():
+        if det_only:
+            raise ValueError('COCO completion receipt became unavailable')
+        base=arch_args+['--data-root',a.coco_root,'--weights',a.teacher,'--workers',str(a.workers)]
+        if not (probe/'probe.json').exists():
+            run_job('pretrain_probe',torchrun+['-m','v6_snn_backbone.pretrain','--mode','preflight_probe','--probe-seconds',str(PROBE_SECONDS),'--out',str(probe)]+base,a.gpus,False,root,env)
+        check_probe(probe/'probe.json')
+        cmd=torchrun+['-m','v6_snn_backbone.pretrain','--mode','train','--out',str(pre)]+base
+        if (pre/'last.pt').exists():cmd+=['--resume']
+        run_job('pretrain',cmd,a.gpus,False,root,env)
     history=json.loads((pre/'curves.json').read_text()); last=history[-1]
     if not (last.get('decision','').startswith('stop') or last['epoch']==36): raise ValueError('pretrain has no authorized terminal decision')
     pretrained=pre/'best_ema.pt'; ps=sha(pretrained)
@@ -190,10 +210,13 @@ def main():
     fb=arch_args+['--data-root',a.det_root,'--pretrain-ema',str(pretrained),'--pretrain-sha256',ps,'--workers',str(a.workers)]
     if not (fp/'probe.json').exists():
         run_job('finetune_probe',torchrun+['-m','v6_snn_backbone.finetune','--mode','preflight_probe','--probe-seconds',str(PROBE_SECONDS),'--out',str(fp)]+fb,a.gpus,False,root,env)
-    check_probe(fp/'probe.json')
+    det_probe=check_probe(fp/'probe.json')
+    probe_peak=det_probe['peak_reserved_bytes']
     cmd=torchrun+['-m','v6_snn_backbone.finetune','--mode','train','--out',str(fin)]+fb
     if (fin/'last.pt').exists():cmd+=['--resume']
-    if not (fin/'COMPLETE.json').exists(): run_job('finetune',cmd,a.gpus,False,root,env)
+    if not (fin/'COMPLETE.json').exists():
+        run_job('finetune',cmd,a.gpus,False,root,env,
+                required_bytes=dict.fromkeys(a.gpus,probe_peak))
     best=json.loads((fin/'best_ema.json').read_text()); ck=fin/'best_ema.pt'
     fin_done=json.loads((fin/'COMPLETE.json').read_text())
     if ((fin_done['epoch'],fin_done['updates']) != (EPOCHS,EPOCHS*DET_STEPS_PER_EPOCH) or fin_done['best'] != best

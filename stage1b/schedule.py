@@ -32,11 +32,11 @@ def digest(path):
 
 
 def gpu_snapshot():
-    raw = subprocess.check_output(['nvidia-smi', '--query-gpu=index,uuid,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], text=True)
+    raw = subprocess.check_output(['nvidia-smi', '--query-gpu=index,uuid,memory.used,memory.free,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], text=True)
     result = {}
     for row in raw.splitlines():
-        idx, uuid, used, total, util = [x.strip() for x in row.split(',')]
-        result[uuid] = {'index':int(idx),'used':int(used),'total':int(total),'util':int(util)}
+        idx, uuid, used, free, total, util = [x.strip() for x in row.split(',')]
+        result[uuid] = {'index':int(idx),'used':int(used),'free':int(free),'total':int(total),'util':int(util)}
     return result
 
 

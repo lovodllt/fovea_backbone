@@ -57,7 +57,10 @@ def main():
     parser.add_argument('action',choices=('check','gate','train','receive','score','sync'))
     parser.add_argument('--gpu',type=int,default=0)
     parser.add_argument('--device',choices=('cpu','cuda'),default='cpu')
+    parser.add_argument('--det-only',action='store_true',help='Require a completed COCO chain before fine-tuning')
     args=parser.parse_args()
+    if args.det_only and args.action!='train':
+        parser.error('--det-only requires train')
     if args.action=='check':
         return check(args.device)
     if args.action=='receive':
@@ -94,15 +97,22 @@ def main():
     os.environ['VID_RUN']=str(cfg.GATE)
     with (cfg.RUNS/'run.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        compile_graph()
+        gate=cfg.GATE/'v6_v61_gate.json'
+        passed=gate.exists() and json.loads(gate.read_text()).get('passed') is True
+        if args.det_only:
+            if not passed or not (cfg.TRAINING/'pretrain/COMPLETE.json').is_file():
+                raise RuntimeError('--det-only requires the original passing gate and completed COCO run')
+        else:
+            compile_graph()
         library_sha=hashlib.sha256(cfg.GRAPH_LIBRARY.read_bytes()).hexdigest()
         os.environ.update(V61_CONDITIONAL_LIBRARY=str(cfg.GRAPH_LIBRARY),V61_CONDITIONAL_SHA256=library_sha)
-        gate=cfg.GATE/'v6_v61_gate.json'
-        if gate.exists() and json.loads(gate.read_text()).get('passed') and args.action=='train':
+        if passed and args.action=='train':
             digest=hashlib.sha256(gate.read_bytes()).hexdigest()
             cmd=['-m','vid_firstday.prod_chain','--architecture','v61','--gate',str(gate),'--gate-sha256',digest,
                  '--coco-root',str(cfg.COCO),'--teacher',str(cfg.TEACHER),'--det-root',str(cfg.DET),
                  '--vid-root',str(cfg.VID_VAL),'--run',str(cfg.TRAINING),'--video-gpu',str(args.gpu)]
+            if args.det_only:
+                cmd.append('--det-only')
         else:
             cmd=['-m','vid_firstday.v61_gate','--gpu',str(args.gpu),'--graph-library',str(cfg.GRAPH_LIBRARY)]
             if args.action=='train':
