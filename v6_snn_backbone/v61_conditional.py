@@ -1,4 +1,4 @@
-"""CUDA conditional SWITCH graph bridge for V61 (CUDA 12.8+).
+"""CUDA conditional graph bridge for V61 (CUDA 12.8+).
 
 The native helper is built separately with the same CUDA toolkit as the worker.
 A FrameGraph owns its parent CUDA graph and retains all PyTorch child graphs,
@@ -10,7 +10,7 @@ import torch
 
 
 class FrameGraph:
-    def __init__(self,library,route_graph,bucket_graphs,count,capacities,keepalive=()):
+    def __init__(self,library,route_graph,bucket_graphs,count,capacities,keepalive=(),*,trace_selector=False):
         caps=tuple(capacities)
         if not caps or tuple(sorted(set(caps)))!=caps or len(caps)!=len(bucket_graphs):
             raise ValueError('capacities must be unique sorted and match bucket graphs')
@@ -21,7 +21,7 @@ class FrameGraph:
         self.lib.v61_cg_error.argtypes=[ctypes.c_int];self.lib.v61_cg_error.restype=ctypes.c_char_p
         self.lib.v61_cg_check.argtypes=[ctypes.c_size_t,ctypes.POINTER(ctypes.c_int)];self.lib.v61_cg_check.restype=ctypes.c_int
         self.lib.v61_cg_build.argtypes=[ctypes.POINTER(ctypes.c_void_p),ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_size_t),ctypes.c_int,ctypes.c_size_t,ctypes.c_size_t]
+            ctypes.POINTER(ctypes.c_size_t),ctypes.c_int,ctypes.c_size_t,ctypes.c_size_t,ctypes.c_size_t]
         self.lib.v61_cg_build.restype=ctypes.c_int
         self.lib.v61_cg_launch.argtypes=[ctypes.c_void_p,ctypes.c_size_t];self.lib.v61_cg_launch.restype=ctypes.c_int
         self.lib.v61_cg_destroy.argtypes=[ctypes.c_void_p];self.lib.v61_cg_destroy.restype=ctypes.c_int
@@ -29,6 +29,8 @@ class FrameGraph:
         self.bucket_graphs=tuple(bucket_graphs)
         self.count=count
         self.caps=torch.tensor(caps,device=count.device,dtype=torch.int32)
+        self.selector_trace = (torch.full((len(caps), 2), -2, device=self.device, dtype=torch.int64)
+                               if trace_selector else None)
         self.keepalive=tuple(keepalive)
         self.handle=ctypes.c_void_p()
         self.launches=0
@@ -41,8 +43,10 @@ class FrameGraph:
             bad=ctypes.c_int(-1);code=self.lib.v61_cg_check(ptr,ctypes.byref(bad))
             if code:self._raise(code,f'child {label}, forbidden node type {bad.value}')
         array=(ctypes.c_size_t*len(raw))(*raw)
-        code=self.lib.v61_cg_build(ctypes.byref(self.handle),route,array,len(raw),
-                                    count.data_ptr(),self.caps.data_ptr())
+        debug_ptr = 0 if self.selector_trace is None else self.selector_trace.data_ptr()
+        with torch.cuda.device(self.device):
+            code=self.lib.v61_cg_build(ctypes.byref(self.handle),route,array,len(raw),
+                                       count.data_ptr(),self.caps.data_ptr(),debug_ptr)
         if code:self._raise(code,'conditional parent build')
 
     def _raise(self,code,where):

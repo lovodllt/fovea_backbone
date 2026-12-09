@@ -1,4 +1,4 @@
-"""Minimal CUDA route->conditional SWITCH->PyTorch child graph test."""
+"""Verify device-side bucket selection with captured PyTorch child graphs."""
 import argparse,json
 from pathlib import Path
 import torch
@@ -31,17 +31,21 @@ def main():
         output.zero_();tag.fill_(-1);torch.cuda.synchronize(dev)
         cases=[]
         with FrameGraph(a.library,route,children,count,(0,1,4),
-                        keepalive=(source,output,tag,*increments,*tags)) as graph:
-            expected=0
-            for n,increment,expected_tag in ((0,1,0),(1,10,1),(3,100,2),(0,1,0),(4,100,2)):
+                        keepalive=(source,output,tag,*increments,*tags),trace_selector=True) as graph:
+            for n,increment,expected_tag in ((0,1,0),(1,10,1),(3,100,2),(0,1,0),(4,100,2),
+                                             (2,100,2),(5,0,-1),(1,10,1)):
                 before=int(output.item())
-                source.fill_(n);graph.replay();torch.cuda.synchronize(dev)
-                expected+=increment;actual=int(output.item())
+                tag.fill_(-1); graph.selector_trace.fill_(-2); source.fill_(n)
+                graph.replay();torch.cuda.synchronize(dev)
+                expected=before+increment;actual=int(output.item())
                 input_count=int(source.item());routed_count=int(count.item());branch=int(tag.item())
+                selector = graph.selector_trace.tolist()
+                selector_ok = selector == [[n,expected_tag]]*len(children)
                 cases.append({'input_count':input_count,'route_count':routed_count,
+                    'selector':selector,
                     'branch_tag':branch,'expected_tag':expected_tag,'before':before,
                     'expected':expected,'actual':actual,
-                    'passed':actual==expected and input_count==n and routed_count==n and branch==expected_tag})
+                    'passed':selector_ok and actual==expected and input_count==n and routed_count==n and branch==expected_tag})
             launches=graph.launches
     result={'passed':all(c['passed'] for c in cases),'cases':cases,
             'parent_launches':launches,'host_graph_launches_per_replay':1,
