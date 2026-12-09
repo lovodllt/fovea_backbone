@@ -11,11 +11,17 @@ from .v62_model import Model as E48, TILES
 
 
 @lru_cache(maxsize=8)
-def search_geometry(height, width, device):
+def motion_offsets(device):
     with torch.inference_mode(False), torch.no_grad():
         offsets = sorted(((y, x) for y in range(-4, 5) for x in range(-4, 5)),
                          key=lambda pair: (abs(pair[0]) + abs(pair[1]), *pair))
-        shifts = torch.tensor(offsets, device=device)
+        return torch.tensor(offsets, device=device)
+
+
+@lru_cache(maxsize=8)
+def search_geometry(height, width, device):
+    with torch.inference_mode(False), torch.no_grad():
+        shifts = motion_offsets(device)
         y, x = torch.meshgrid(torch.arange(0, height, 2, device=device),
                               torch.arange(0, width, 2, device=device), indexing="ij")
         sample = (y * width + x).flatten()
@@ -66,7 +72,11 @@ class Model(Frontend):
             camera = displacement.float()
         else:
             back = state.get("backbone", state)
-            displacement, shift_index, confidence = estimate_motion(back["low"], current)
+            if current.is_cuda and current.dtype == torch.float32 and not self.training and not torch.is_grad_enabled():
+                from .v7_router import estimate_motion as gpu_motion
+                displacement, shift_index, confidence = gpu_motion(back["low"], current, motion_offsets(current.device))
+            else:
+                displacement, shift_index, confidence = estimate_motion(back["low"], current)
             camera = back["camera_offset"] + displacement
         return dict(low=current, cur8=current, shift_index=shift_index, shift_confidence=confidence,
                     p5_shift=-displacement.to(current.dtype) / 4, camera_delta=displacement, camera_offset=camera)
@@ -76,11 +86,18 @@ class Model(Frontend):
         if state is None:
             return E48.route_preview(self, image, None, motion)
         back = state["backbone"]
+        foreground = tile_foreground(state["preds"], image.shape[2] // 32, image.shape[3] // 32)
+        current = motion["cur8"]
+        if current.is_cuda and current.dtype == torch.float32 and not self.training and not torch.is_grad_enabled():
+            from .v7_router import route
+            active, threshold, drive = route(back["ref_low8"], current, back["tile_origin"],
+                                             back["tile_stamp"], motion["camera_offset"], foreground, self.theta)
+            return dict(motion, active=active, active_count=active.sum(1),
+                        threshold=threshold, membrane=drive)
         reference, covered = registered_reference(
             back["ref_low8"], back["tile_origin"], back["tile_stamp"], motion["camera_offset"])
         error = (motion["cur8"] - reference).abs().amax(1, keepdim=True)
         drive = F.max_pool2d(error, 4).flatten(1)
-        foreground = tile_foreground(state["preds"], image.shape[2] // 32, image.shape[3] // 32)
         threshold = self.theta * (1.0 - 0.5 * foreground.float())
         uncovered = F.max_pool2d((~covered).float(), 4).flatten(1) > 0
         # Camera and tile origins are FP32 in 8-pixel cells. More than two

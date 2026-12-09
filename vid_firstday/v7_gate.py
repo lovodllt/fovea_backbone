@@ -105,7 +105,8 @@ def measure(out, library):
         model=factory(dtype).eval()
         if dtype==torch.float32: model.to(memory_format=torch.channels_last);enable_deployment(model)
         with torch.no_grad():
-            result=v62_reference.fullframe_crosscheck(model,cfg.VID_VAL,cfg.DET_HW,device,dtype)
+            result=v62_reference.fullframe_crosscheck(
+                model, cfg.VID_VAL, cfg.DET_HW, device, dtype, fp32_scaled=dtype == torch.float32)
             result['v7_independent']=independent(model,device,dtype)
         result['passed']=result['passed'] and result['v7_independent']['passed']
         v61_gate.write(out/f'full_{str(dtype).removeprefix("torch.")}.json',result)

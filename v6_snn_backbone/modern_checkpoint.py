@@ -88,7 +88,8 @@ def capture_v61_frame(model, image, state, rect, capacities):
 
 def v7_sources():
     from project_config import REPO
-    additional = ("v6_snn_backbone/v7_model.py", "v6_snn_backbone/v62_frontend.py",
+    additional = ("v6_snn_backbone/v7_model.py", "v6_snn_backbone/v7_router.py",
+                  "v6_snn_backbone/v62_frontend.py",
                   "v6_snn_backbone/v7_data.py", "v6_snn_backbone/v7_train.py",
                   "vid_firstday/v7_gate.py", "vid_firstday/v7_reference.py",
                   "vid_firstday/v7_chain.py")

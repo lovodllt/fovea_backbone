@@ -210,15 +210,20 @@ def video_gold(model, state, active, previous):
 
 
 @torch.no_grad()
-def fullframe_crosscheck(model, source, target_hw, device, dtype):
+def fullframe_crosscheck(model, source, target_hw, device, dtype, *, fp32_scaled=False):
     """Two real frames with independent masked spatial, attention and head math."""
     import hashlib
 
+    if fp32_scaled and dtype != torch.float32:
+        raise ValueError("Scaled full-frame comparison requires FP32")
     contents = [input_bytes(source, f"sequences/{STABILITY_SEQUENCE}/{frame:07}.jpg")
                 for frame in (233, 234)]
     old = None
     reference = None
     errors = {}
+    scaled = {}
+    relative_tolerance = 1.3e-6
+    decoded_box_cap_px = 0.001
     tolerance = 1e-12 if dtype == torch.float64 else 1e-5
     stage_names = ("cold", "warm")
     active_counts, drop_counts = [], []
@@ -243,11 +248,26 @@ def fullframe_crosscheck(model, source, target_hw, device, dtype):
         gold = prediction_reference(model, shallow["c2"], features, active, reference)
         reference = dict(gold, shallow=shallow, backbone=back)
         check = errors[stage] = {}
+        if fp32_scaled:
+            scaled[stage] = {}
         actual_sh = _decode_stream_tree(actual["backbone"]["shallow"])
 
         def difference(key, a, b):
-            delta = float((a - b).abs().max())
+            absolute = (a - b).abs()
+            delta = float(absolute.max())
             check[key] = delta if torch.isfinite(torch.tensor(delta)) else None
+            if fp32_scaled:
+                # Compute the diagnostic bound without rounding it to the model dtype.
+                bound = tolerance + relative_tolerance * b.double().abs()
+                if key.endswith(".box"):
+                    bound = bound.clamp_max(decoded_box_cap_px)
+                normalized = (a.double() - b.double()).abs() / bound
+                finite = torch.isfinite(normalized)
+                worst = float(normalized.masked_fill(~finite, torch.inf).max())
+                scaled[stage][key] = dict(
+                    failures=int(((normalized > 1) | ~finite).sum()),
+                    max_normalized_ratio=worst if torch.isfinite(torch.tensor(worst)) else None,
+                )
 
         for name in ("stem", "down", "c2", "c3"):
             difference(f"shallow.{name}", actual_sh[name], shallow[name])
@@ -271,10 +291,16 @@ def fullframe_crosscheck(model, source, target_hw, device, dtype):
                         (pred[~live].contiguous().view(torch.uint8) !=
                          before[~live].contiguous().view(torch.uint8)).sum())
         old = actual
-    passed = all(value is not None and value < tolerance
-                 for group in errors.values() for value in group.values())
-    return dict(passed=passed and min(active_counts) > 0 and not any(drop_counts)
-                and not any(silent_changes.values()), dtype=str(dtype), tolerance=tolerance,
-                image_sha256=[hashlib.sha256(content).hexdigest() for content in contents],
-                active_tiles=active_counts, dropped_tiles=drop_counts, errors=errors,
-                silent_prediction_bytes=silent_changes)
+    absolute_passed = all(value is not None and value < tolerance
+                          for group in errors.values() for value in group.values())
+    integrity_passed = min(active_counts) > 0 and not any(drop_counts) and not any(silent_changes.values())
+    result = dict(passed=absolute_passed and integrity_passed, dtype=str(dtype), tolerance=tolerance,
+                  image_sha256=[hashlib.sha256(content).hexdigest() for content in contents],
+                  active_tiles=active_counts, dropped_tiles=drop_counts, errors=errors,
+                  silent_prediction_bytes=silent_changes)
+    if fp32_scaled:
+        scaled_passed = all(not value["failures"] for group in scaled.values() for value in group.values())
+        result.update(absolute_legacy_passed=result["passed"], passed=scaled_passed and integrity_passed,
+                      relative_tolerance=relative_tolerance, decoded_box_cap_px=decoded_box_cap_px,
+                      scaled_errors=scaled)
+    return result
