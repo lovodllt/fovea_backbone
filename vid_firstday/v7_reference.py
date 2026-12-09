@@ -95,6 +95,15 @@ def synthetic_router_checks(device, theta):
     checks = router_motion_checks(previous, current, result)
     checks['known_signed_motion'] = result[0].tolist() == [list(row) for row in known]
     checks['both_history_threshold_branches'] = (result[2] >= V62_CONF_MIN).tolist() == [True, True, False]
+    # Deterministic mixtures put confidence about two ten-thousandths either side of the gate.
+    near_previous = previous[:1].expand(2, -1, -1, -1)
+    near_current = torch.stack([previous[0].lerp(current[0], amount)
+                                for amount in (.47645, .47655)])
+    near = v7_router.estimate_motion(near_previous, near_current, motion_offsets(device))
+    checks.update({f'near_cutoff_{key}': value for key, value in
+                   router_motion_checks(near_previous, near_current, near).items()})
+    checks['both_near_cutoff_branches'] = ((near[2] >= V62_CONF_MIN).tolist() == [True, False]
+                                          and bool((near[2] - V62_CONF_MIN).abs().max() < .001))
 
     # Tiles 0 and 1 overlap and leave holes. Batch 0 chooses tile 0 by stamp;
     # batch 1 chooses tile 1 by source pixel index on an equal stamp.

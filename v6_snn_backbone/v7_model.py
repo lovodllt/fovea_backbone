@@ -6,6 +6,7 @@ import torch
 from torch.nn import functional as F
 
 from .prod_model import _decode_stream_tree
+from .v61_model import V61Downsample
 from .v62_frontend import CHECKPOINT_SHA, THETA_BG, Model as Frontend, tile_foreground
 from .v62_model import Model as E48, TILES
 
@@ -64,6 +65,8 @@ def registered_reference(reference, tile_origin, tile_stamp, camera):
 
 
 class Model(Frontend):
+    p3_downsample = V61Downsample
+
     def fast_step(self, image, state=None):
         current = F.avg_pool2d(image if image.dtype == torch.float64 else image.float(), 8)
         if state is None:

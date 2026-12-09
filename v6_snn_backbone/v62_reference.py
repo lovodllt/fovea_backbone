@@ -6,6 +6,7 @@ from torch.nn import functional as F
 from .modern_check import shallow_dense_reference
 from .prod_model import _decode_stream_tree
 from .smoke import clone_tree
+from .v61_model import V61Downsample
 from .v61_reference import _commit, _deep_fields, _point_norm, _position_grid, _residual_reference
 from .v62_check import STABILITY_SEQUENCE, image_frame, input_bytes
 
@@ -129,7 +130,11 @@ def prediction_reference(model, c2, features, active, old=None, *, trace=None, c
     active = active.reshape(1, 1, th, tw)
 
     def conv(x, layer, **kwargs):
-        return F.conv2d(x, layer.weight, layer.bias, **kwargs)
+        weight = layer.weight
+        if isinstance(layer, V61Downsample) and x.is_cuda and x.dtype == torch.float32:
+            if not torch.is_autocast_enabled("cuda"):
+                x, weight = x.contiguous(), weight.contiguous()
+        return F.conv2d(x, weight, layer.bias, **kwargs)
 
     def commit(x, i):
         key = f"fpn_p{i+3}"
