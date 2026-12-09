@@ -1,6 +1,6 @@
 # V6 视频检测交接 · 2026-12-09
 
-V6.0 已锁权并完成 VisDrone-VID val 官方评分。V6.1 已完成三处模型修复，尚未开训。工作区以本机 Git 为源码主线，集群仅运行其固定部署副本。
+V6.0 已锁权并完成 VisDrone-VID val 官方评分。V6.1 在 2026-12-09 12:07 北京时间通过开训门禁，提交为 `0a1d842`。工作区以本机 Git 为源码主线，集群仅运行其固定部署副本。
 
 ## 已验收的结果
 
@@ -26,18 +26,28 @@ V6.0 已锁权并完成 VisDrone-VID val 官方评分。V6.1 已完成三处模�
 | `weights/fovea_backbone/` | Full-high `full_high_e12.pt`（74d47c2f）、V6.0 `v60_backbone_ema.pt`（c44f9428）、`v60_detector_ema.pt`（bc8cc05c） |
 | `runs/fovea_backbone/`、`results/fovea_backbone/` | 新运行、独立回传产物 |
 
-## 新会话从这里开始
+## V6.1 实现与门禁
 
 [v61_model.py](v6_snn_backbone/v61_model.py) 在冷帧用当前 C5 建立跨注意力记忆，二维位置编码采用物理网格中心坐标，C4/C5 暖态部署按活跃位使用 Triton 读取 halo 并原位写缓存。训练仍走可反传路径。最终版本在独占 RTX 5090 的 96×128 暖帧短测中更新 3 个活跃块、丢块 0；C4/C5 八个缓存和最终场景记忆与 FP64 常规实现的最大绝对差为 0。
 
-**优先修复真实分桶并复验。** 先前的 CUDA 12.8 条件图在设备计数正确时选错了分支，例如活动数 1 应选桶 1，实测仍为桶 0。独立全幅 FP64 对照通过，上一版 FP32 解码框最大差 `1.526e-5`，超过 `1e-5`。这些均是长训前的未通过项。新会话沿用原门槛，不调低阈值。
+修正本地 CUDA 库和 Python 调用的参数签名后，RTX 5090 上 8 个分桶探针全部通过。正式回放在全部 441 张暖帧上选中了最小可容纳桶，每帧一次 CUDA Graph 发射，丢块 0。真实双图梯度、视频数值对照和独立全幅 FP64 均通过。
+
+全幅 FP32 的稠密和紧凑分块路径对三个 2×2 下采样使用同一 NCHW 布局。关闭 TF32 后，P3/P4/P5 的解码距离最大绝对差分别为 `1.907e-6 / 3.815e-6 / 7.629e-6`，原上限为 `1e-5`。部署路径将普通桶加密为每 64 槽一档，复用二维位置表，并对固定容量候选执行同一 NMS。
+
+正式门禁在 `act-env2-6597596886-x7bvs` 的独占 RTX 5090 物理卡 3 完成。在 154 张 8%–20% 活跃的暖帧上，V6.1 的 P50/P95 为 6.89/8.14 ms，Full-high 为 13.30/14.96 ms，相对加速 1.93×/1.84×，通过双分位 1.8× 门槛。[门禁回执](results/incoming/v6_v61_gate.json) · [逐帧记录](results/incoming/v6_v61_stream.json)
 
 本机在仓库根执行 `/home/galbot/anaconda3/envs/sam3/bin/python run.py check`，需要传代码或接结果时运行 `/home/galbot/anaconda3/envs/sam3/bin/python run.py receive`。在集群的固定代码目录执行：
 
 ```bash
 cd /data1/Data2Server/llt/project/fovea_backbone
 /opt/perception/bin/python3 run.py sync
-/opt/perception/bin/python3 run.py train --gpu 0
+/opt/perception/bin/python3 run.py train --gpu 3
 ```
 
-`train` 先测指定卡的路由、数值、每帧单次图发射和 1.8× 双分位速度。全部通过后，才依次执行四卡 COCO 蒸馏 24 轮、DET 微调 24 轮和 VID 双模推理。只测门禁可用 `run.py gate --gpu 0`。预测包回传到工作站后运行 `run.py score` 取得官方分数。常规故障由接收方主动修复并告知用户，Gemini 固定会话为 `139f8150-3643-4790-b7b5-921c3f43bca6`。
+`train` 先验证指定卡的路由、数值、每帧单次图发射和 1.8× 双分位速度。全部通过后，依次执行四卡 COCO 蒸馏 24 轮、DET 微调 24 轮和 VID 双模推理。单测门禁使用 `run.py gate --gpu 3`。预测包回传到工作站后运行 `run.py score` 取得官方分数。当前训练链位于 tmux `llt:v61-gate-0a1d842`，运行目录为 `/data1/Data2Server/llt/runs/fovea_backbone/v61_train`。常规故障由接收方主动修复并告知用户，Gemini 固定会话为 `139f8150-3643-4790-b7b5-921c3f43bca6`。
+
+## 正式启动记录
+
+北京时间 12:12:44 完成首个 COCO 优化器更新。四卡真实探针耗时 123.6 秒，完成 288 步、18,432 图，吞吐 149.1 图/秒，各卡峰值 reserved 显存 10.75 GiB。正式运行 E1 已从 1 步推进到 129 步。按 2.34 步/秒、每轮 1,849 步及验证和存盘余量，COCO E24 初估于 17:30–17:50 完成。[探针回执](results/incoming/v6_v61_pretrain_probe.json) · [启动进度](results/incoming/v6_v61_pretrain_progress.json)
+
+COCO 蒸馏按 5,000 张 COCO val 的最低验证损失选择骨干 EMA，VisDrone-DET 微调按 548 张 val 的最高 AP 选择检测器 EMA。锁定后的检测器在 VisDrone-VID val 全部 7 段、2,846 帧做两种模式的官方评测。本机 `fovea-v61-official-score.service` 已按 [训练链身份](results/incoming/v6_v61_chain_identity.json) 启动，收到并核验对应预测包后生成 `results/v61_vid_official.json`。
