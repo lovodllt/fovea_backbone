@@ -17,10 +17,11 @@ import time
 from threading import Event, Thread
 
 from stage1b.schedule import admission, gpu_snapshot
-from v6_snn_backbone.modern_checkpoint import architecture_args, v61_sources, v61_library
+from v6_snn_backbone.modern_checkpoint import architecture_args, v61_sources, v61_library, v62_sources
 
 
-from project_config import COCO, DET, DET_STEPS_PER_EPOCH, EPOCHS, GPU_COUNT, PROBE_SECONDS, SPEED_TARGET, TEACHER, VID_VAL
+from project_config import COCO, DET, DET_EFFECTIVE_BATCH, DET_MICROBATCH, DET_STEPS_PER_EPOCH, EPOCHS, GPU_COUNT, PROBE_SECONDS, SPEED_TARGET, TEACHER, VID_VAL
+from project_config import V62_BACKBONE, V62_BACKBONE_SHA, V62_EPOCHS, V62_GATE, V62_GEMINI_SESSION, V62_TRAINING
 DET_FREE_MARGIN_MIB = 3072
 
 def sha(path):
@@ -133,7 +134,20 @@ def main():
     p.add_argument('--gate-max-age',type=int,default=3600);p.add_argument('--workers',type=int,default=2)
     p.add_argument('--octave',default='octave')
     p.add_argument('--det-only',action='store_true')
+    p.add_argument('--code-greenlight',type=Path,help='Recorded Gemini review JSON for V6.2 training')
     a=p.parse_args()
+    v62=a.architecture=='v62'
+    greenlight_path=vars(a).pop('code_greenlight')
+    if v62 and (a.det_only or greenlight_path is None):
+        p.error('V6.2 requires an independent gate and --code-greenlight')
+    if v62 and (Path(a.run).resolve()!=V62_TRAINING or Path(a.gate).resolve()!=V62_GATE/'v6_v62_gate.json'
+                or Path(a.det_root).resolve()!=DET or Path(a.vid_root).resolve()!=VID_VAL):
+        p.error('V6.2 uses the configured run, gate, DET and VID paths')
+    if v62:
+        if a.coco_root != str(COCO) or a.teacher != str(TEACHER):
+            p.error('V6.2 accepts only the fixed DET training recipe')
+        vars(a).pop('coco_root')
+        vars(a).pop('teacher')
     # Launch-only guard. The original chain identity must remain byte-identical.
     det_only=vars(a).pop('det_only')
     root=Path(a.run).resolve();root.mkdir(parents=True,exist_ok=True)
@@ -150,68 +164,103 @@ def main():
     from importlib.util import find_spec
     module_root=Path(find_spec('v6_snn_backbone').origin).parent
     model_name = f'{a.architecture}_model.py'
-    shallow_name = 'modern_shallow.py' if a.architecture in ('modern','v61') else 'prod_shallow.py'
+    shallow_name = 'modern_shallow.py' if a.architecture in ('modern','v61','v62') else 'prod_shallow.py'
     for key,name in (('model_sha256',model_name),('shallow_sha256',shallow_name)):
         if stream.get(key) != sha(module_root/name): raise ValueError(f'gate stream {key} disagrees with executing release')
-    sources = v61_sources()
+    source_key = f'{a.architecture}_sources'
+    library_key = f'{a.architecture}_graph_library_sha256'
+    sources = v62_sources() if v62 else v61_sources()
+    if v62:
+        review = json.loads(greenlight_path.read_text())
+        revision = os.environ.get('V62_CODE_REVISION','')
+        if (len(revision)!=40 or any(c not in '0123456789abcdef' for c in revision)
+            or review.get('code_revision') != revision or source.get('code_revision') != revision
+            or review.get('verdict') != 'green' or review.get('gemini_session') != V62_GEMINI_SESSION
+            or review.get(source_key) != sources):
+            raise ValueError('V6.2 gate and Gemini greenlight must match the deployed revision and sources')
     library = v61_library()
     library_sha = sha(library)
-    if (source.get('architecture') != 'v61'
+    if (source.get('architecture') != a.architecture
         or source.get('stream_sha256') != sha(stream_path)
-        or source.get('v61_sources') != sources
-        or stream.get('v61_sources') != sources
+        or source.get(source_key) != sources
+        or stream.get(source_key) != sources
         or source.get('one_launch_pass') is not True
         or source.get('graph_library_sha256') != library_sha
         or source.get('frames') != 441
         or any(source.get('band_ratio',{}).get(key,0) < SPEED_TARGET for key in ('p50_ms','p95_ms'))):
-        raise ValueError('V6.1 source and deployment gate identity mismatch')
+        raise ValueError(f'{a.architecture} source and deployment gate identity mismatch')
     if prior and (prior['gate_sha256'] != a.gate_sha256 or {k:v for k,v in prior['arguments'].items() if k!='expansion'} != vars(a)): raise ValueError('chain restart identity differs')
     if len(set(a.gpus))!=GPU_COUNT or a.video_gpu not in a.gpus: raise ValueError('four unique GPUs and a video GPU from them required')
-    for path in (a.coco_root,a.teacher,a.det_root,a.vid_root):
+    for path in (a.det_root,a.vid_root) if v62 else (a.coco_root,a.teacher,a.det_root,a.vid_root):
         if not Path(path).exists(): raise FileNotFoundError(path)
     chain_identity={'gate_sha256':a.gate_sha256,'gate_age_seconds':age,
                     'gate_stream_sha256':sha(stream_path),'model_sha256':stream['model_sha256'],
                     'shallow_sha256':stream['shallow_sha256'],'arguments':vars(a)}
     py=sys.executable; torchrun=[py,'-m','torch.distributed.run','--standalone',f'--nproc_per_node={GPU_COUNT}']
     env={'CUBLAS_WORKSPACE_CONFIG':':4096:8'}
-    chain_identity['v61_sources'] = sources
-    chain_identity['v61_graph_library_sha256'] = library_sha
-    env['V61_GATE_SOURCES'] = json.dumps(sources, sort_keys=True)
+    chain_identity[source_key] = sources
+    chain_identity[library_key] = library_sha
+    env[f'{a.architecture.upper()}_GATE_SOURCES'] = json.dumps(sources, sort_keys=True)
     env['V61_CONDITIONAL_LIBRARY'] = str(library)
     env['V61_CONDITIONAL_SHA256'] = library_sha
-    # A resume must preserve the digest watched by the workstation scorer.
+    arch_args=['--architecture',a.architecture]
+    epochs = V62_EPOCHS if v62 else EPOCHS
+    if v62:
+        pretrained = V62_BACKBONE
+        ps = sha(pretrained)
+        if ps != V62_BACKBONE_SHA:
+            raise ValueError('Frozen V6.1 backbone EMA differs from the V6.2 configuration')
+        chain_identity.update(code_revision=revision, code_greenlight_sha256=sha(greenlight_path),
+                              backbone_checkpoint_sha256=ps)
+        if prior is not None and {k:v for k,v in prior.items() if k!='gate_age_seconds'} != {
+            k:v for k,v in chain_identity.items() if k!='gate_age_seconds'
+        }:
+            raise ValueError('V6.2 resume identity differs from the original chain')
+    # Preserve the original chain digest across restarts.
     if prior is None:
         atomic(root/'chain_identity.json',chain_identity)
-    probe=root/'pretrain_probe'
-    arch_args=['--architecture',a.architecture]
-    if not (pre/'COMPLETE.json').exists():
-        if det_only:
-            raise ValueError('COCO completion receipt became unavailable')
-        base=arch_args+['--data-root',a.coco_root,'--weights',a.teacher,'--workers',str(a.workers)]
-        if not (probe/'probe.json').exists():
-            run_job('pretrain_probe',torchrun+['-m','v6_snn_backbone.pretrain','--mode','preflight_probe','--probe-seconds',str(PROBE_SECONDS),'--out',str(probe)]+base,a.gpus,False,root,env)
-        check_probe(probe/'probe.json')
-        cmd=torchrun+['-m','v6_snn_backbone.pretrain','--mode','train','--out',str(pre)]+base
-        if (pre/'last.pt').exists():cmd+=['--resume']
-        run_job('pretrain',cmd,a.gpus,False,root,env)
-    history=json.loads((pre/'curves.json').read_text()); last=history[-1]
-    if not (last.get('decision','').startswith('stop') or last['epoch']==36): raise ValueError('pretrain has no authorized terminal decision')
-    pretrained=pre/'best_ema.pt'; ps=sha(pretrained)
-    pre_done=json.loads((pre/'COMPLETE.json').read_text())
-    if last['epoch'] != EPOCHS:
-        raise ValueError('V6.1 requires exactly 24 COCO epochs')
-    if (pre_done['epoch'],pre_done['step'],pre_done['checkpoint_sha256']) != (last['epoch'],last['step'],ps):
-        raise ValueError('pretrain completion disagrees with committed checkpoint')
-    pretrained=pre/'best_backbone_ema.pt'
-    ps=sha(pretrained)
-    if ps != pre_done['backbone_checkpoint_sha256']:
-        raise ValueError('Clean V6.1 backbone EMA differs from committed checkpoint')
+    if v62:
+        sender_log = root/'return_results.log'
+        with sender_log.open('ab') as log:
+            subprocess.Popen([py,'-m','vid_firstday.return_route_results',str(root),
+                              sha(root/'chain_identity.json'),'--prefix','v6_v62_',
+                              '--parent-pid',str(os.getpid())],
+                             env=os.environ,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+    else:
+        probe=root/'pretrain_probe'
+        if not (pre/'COMPLETE.json').exists():
+            if det_only:
+                raise ValueError('COCO completion receipt became unavailable')
+            base=arch_args+['--data-root',a.coco_root,'--weights',a.teacher,'--workers',str(a.workers)]
+            if not (probe/'probe.json').exists():
+                run_job('pretrain_probe',torchrun+['-m','v6_snn_backbone.pretrain','--mode','preflight_probe','--probe-seconds',str(PROBE_SECONDS),'--out',str(probe)]+base,a.gpus,False,root,env)
+            check_probe(probe/'probe.json')
+            cmd=torchrun+['-m','v6_snn_backbone.pretrain','--mode','train','--out',str(pre)]+base
+            if (pre/'last.pt').exists():cmd+=['--resume']
+            run_job('pretrain',cmd,a.gpus,False,root,env)
+        history=json.loads((pre/'curves.json').read_text()); last=history[-1]
+        if not (last.get('decision','').startswith('stop') or last['epoch']==36): raise ValueError('pretrain has no authorized terminal decision')
+        pretrained=pre/'best_ema.pt'; ps=sha(pretrained)
+        pre_done=json.loads((pre/'COMPLETE.json').read_text())
+        if last['epoch'] != EPOCHS:
+            raise ValueError('V6.1 requires exactly 24 COCO epochs')
+        if (pre_done['epoch'],pre_done['step'],pre_done['checkpoint_sha256']) != (last['epoch'],last['step'],ps):
+            raise ValueError('pretrain completion disagrees with committed checkpoint')
+        pretrained=pre/'best_backbone_ema.pt'
+        ps=sha(pretrained)
+        if ps != pre_done['backbone_checkpoint_sha256']:
+            raise ValueError('Clean V6.1 backbone EMA differs from committed checkpoint')
     fin=root/'finetune'; fp=root/'finetune_probe'
     fb=arch_args+['--data-root',a.det_root,'--pretrain-ema',str(pretrained),'--pretrain-sha256',ps,'--workers',str(a.workers)]
     if not (fp/'probe.json').exists():
         run_job('finetune_probe',torchrun+['-m','v6_snn_backbone.finetune','--mode','preflight_probe','--probe-seconds',str(PROBE_SECONDS),'--out',str(fp)]+fb,a.gpus,False,root,env)
     det_probe=check_probe(fp/'probe.json')
     probe_peak=det_probe['peak_reserved_bytes']
+    if v62 and (det_probe.get('identity',{}).get(source_key) != sources
+                or det_probe.get('physical_batch') != DET_MICROBATCH
+                or det_probe.get('effective_batch') != DET_EFFECTIVE_BATCH
+                or probe_peak <= 0):
+        raise ValueError('V6.2 DET probe identity or batch is inconsistent')
     cmd=torchrun+['-m','v6_snn_backbone.finetune','--mode','train','--out',str(fin)]+fb
     if (fin/'last.pt').exists():cmd+=['--resume']
     if not (fin/'COMPLETE.json').exists():
@@ -219,9 +268,9 @@ def main():
                 required_bytes=dict.fromkeys(a.gpus,probe_peak))
     best=json.loads((fin/'best_ema.json').read_text()); ck=fin/'best_ema.pt'
     fin_done=json.loads((fin/'COMPLETE.json').read_text())
-    if ((fin_done['epoch'],fin_done['updates']) != (EPOCHS,EPOCHS*DET_STEPS_PER_EPOCH) or fin_done['best'] != best
-        or sha(ck)!=best['checkpoint_sha256'] or sha(fin/f'metrics_e{EPOCHS:03}.json') != fin_done['final_metrics_sha256']):
-        raise ValueError('finetune E24/best EMA not verified')
+    if ((fin_done['epoch'],fin_done['updates']) != (epochs,epochs*DET_STEPS_PER_EPOCH) or fin_done['best'] != best
+        or sha(ck)!=best['checkpoint_sha256'] or sha(fin/f'metrics_e{epochs:03}.json') != fin_done['final_metrics_sha256']):
+        raise ValueError(f'finetune E{epochs}/best EMA not verified')
     vid=root/'video'
     video_cmd=[py,'-m','v6_snn_backbone.prod_video']+arch_args+['--vid-root',a.vid_root,'--checkpoint',str(ck),
                '--checkpoint-sha256',best['checkpoint_sha256'],'--state-sha256',best['state_sha256'],
@@ -234,9 +283,18 @@ def main():
     if not vid.exists():
         run_job('video',video_cmd+['--inference-only'],[a.video_gpu],True,root,env)
         status=json.loads((vid/'status.json').read_text())
+    if v62 and ('5090' not in status.get('gpu','') or status.get('architecture')!='v62'):
+        raise ValueError('V6.2 VID requires RTX 5090 and a matching inference receipt')
     exclusive=json.loads((root/'jobs/video/exclusive.json').read_text())
     if exclusive.get('passed') is not True: raise ValueError('video exclusivity not verified')
-    if status.get('status') == 'inference_complete' and shutil.which(a.octave) is None:
+    if v62 and (root/'awaiting_official_score.json').exists():
+        receipt=json.loads((root/'awaiting_official_score.json').read_text())
+        if (sha(root/'video_predictions.tar.gz') != receipt['archive_sha256']
+            or receipt['members']['chain_identity.json']['sha256'] != sha(root/'chain_identity.json')
+            or receipt['members']['status.json']['sha256'] != sha(vid/'status.json')):
+            raise ValueError('Existing V6.2 archive receipt disagrees with the verified video run')
+        return
+    if status.get('status') == 'inference_complete' and (v62 or shutil.which(a.octave) is None):
         if __package__:
             from .device_job import put
         else:
@@ -259,13 +317,14 @@ def main():
             tar.add(mp,arcname='transfer_manifest.json',recursive=False)
         os.replace(tmp,archive)
         if archive.stat().st_size>300_000_000: raise ValueError('video transfer exceeds the receiver byte limit')
-        archive_sha=sha(archive); label='v61'
+        archive_sha=sha(archive); label=a.architecture
         remote=f'v6_{label}_video_{archive_sha[:16]}.tar.gz'
         receipt={'status':'awaiting_official_score','archive_sha256':archive_sha,'archive_bytes':archive.stat().st_size,
                  'remote_filename':remote,'members':manifest['members']}
         atomic(root/'awaiting_official_score.json',receipt)
-        put(archive,remote)
-        put(root/'awaiting_official_score.json',remote+'.json')
+        if not v62:
+            put(archive,remote)
+            put(root/'awaiting_official_score.json',remote+'.json')
         return
     if status.get('status') == 'inference_complete':
         cpu_env=dict(os.environ,CUDA_VISIBLE_DEVICES='',OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1')

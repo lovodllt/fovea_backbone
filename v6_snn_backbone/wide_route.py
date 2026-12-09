@@ -25,16 +25,19 @@ def _geometry(h, w, device):
         return gather, valid, valid.sum(1).clamp_min(1)
 
 
-def fast_step(self, image, state=None):
+def fast_step(self, image, state=None, *, with_confidence=False):
     """Same ABI/normalization as the original; shift_index indexes SHIFTS."""
     low = F.avg_pool2d(image.float(), 16).mean(1, keepdim=True)
     b, _, h, w = low.shape
     if state is None:
-        return {
+        result = {
             "low": low,
             "aligned_residual": torch.zeros_like(low),
             "shift_index": torch.zeros(b, dtype=torch.long, device=image.device),
         }
+        if with_confidence:
+            result.update(p5_shift=low.new_zeros(b, 2), shift_confidence=low.new_zeros(b))
+        return result
     previous = state.get("backbone", state)["low"]
     if previous.shape != low.shape:
         raise ValueError("Stream canvas changed; reset its state")
@@ -42,11 +45,18 @@ def fast_step(self, image, state=None):
     shifted = previous.flatten(1).index_select(1, index).reshape(b, len(SHIFTS), h * w)
     residual = (low.flatten(1)[:, None] - shifted).masked_fill(~valid[None], 0.0)
     cost = residual.abs().sum(2) / coverage
+    if with_confidence:
+        cost = cost.masked_fill(~valid.any(1), torch.inf)
     best = cost.argmin(1)
     aligned = residual.gather(1, best[:, None, None].expand(b, 1, h * w)).reshape_as(
         low
     )
-    return {"low": low, "aligned_residual": aligned, "shift_index": best}
+    result = {"low": low, "aligned_residual": aligned, "shift_index": best}
+    if with_confidence:
+        first, second = cost.topk(2, dim=1, largest=False).values.unbind(1)
+        result["shift_confidence"] = (second-first) / second.clamp_min(1e-8) * (coverage[best] / (h*w))
+        result["p5_shift"] = self.p5_shifts.index_select(0, best)
+    return result
 
 
 def enable_wide_route(model):

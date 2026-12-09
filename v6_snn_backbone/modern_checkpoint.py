@@ -13,7 +13,7 @@ SHARED_SOURCES = (
 
 
 def architecture_args(parser):
-    parser.add_argument("--architecture", choices=("v61",), default="v61")
+    parser.add_argument("--architecture", choices=("v61", "v62"), default="v61")
 
 
 
@@ -31,6 +31,33 @@ def v61_sources():
         return actual
     if json.loads(binding) != actual:
         raise ValueError("V6.1 source set changed after its gate")
+    return actual
+
+
+def v62_sources():
+    from project_config import REPO
+
+    model_files = (*V61_ROUTES, *SHARED_SOURCES, "v62_model.py", "v62_loss.py",
+                   "v62_check.py", "v62_reference.py", "modern_real_b2.py",
+                   "modern_video_parity.py", "stream_smoke.py", "smoke.py",
+                   "v61_conditional_probe.py",
+                   "v61_conditional.py", "v61_conditional.cu", "modern_checkpoint.py",
+                   "modern_check.py", "v61_reference.py", "finetune.py", "prod_video.py")
+    paths = [f"v6_snn_backbone/{name}" for name in model_files]
+    paths += [
+        "project_config.py", "run.py", "stage1b/data.py", "stage1b/schedule.py",
+        "stage1b/fast/data.py", "stage1b/fast/runner.py",
+        "v3/data.py", "v3/locked_speed.py", "v3/runner.py", "v4/decode.py", "v4/detector.py",
+        "v5/ddp_train.py", "v5/model.py",
+        "vid_firstday/device_job.py",
+        "vid_firstday/v61_gate.py", "vid_firstday/v62_gate.py",
+        "vid_firstday/prod_chain.py", "vid_firstday/return_route_results.py",
+        "vid_firstday/score_final.py",
+    ]
+    actual = {name: file_sha256(REPO / name) for name in paths}
+    binding = os.environ.get("V62_GATE_SOURCES")
+    if binding is not None and json.loads(binding) != actual:
+        raise ValueError("V6.2 source set changed after its gate")
     return actual
 
 

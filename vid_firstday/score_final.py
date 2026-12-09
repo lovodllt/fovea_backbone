@@ -28,7 +28,7 @@ def sha(path):
         return digest.hexdigest()
 
 
-def score(archive, output, workers, expansion=None, chain_sha256=None):
+def score(archive, output, workers, expansion=None, chain_sha256=None, architecture=None):
     receipt = json.loads(archive.with_name(archive.name + ".json").read_text())
     receipt_chain = receipt["members"]["chain_identity.json"]["sha256"]
     if chain_sha256 is not None and receipt_chain != chain_sha256:
@@ -82,22 +82,43 @@ def score(archive, output, workers, expansion=None, chain_sha256=None):
             )
         status = json.loads((work / "status.json").read_text())
         best = json.loads((work / "best_ema.json").read_text())
-        if manifest["architecture"] == "v61":
+        version = manifest["architecture"]
+        if architecture is not None and version != architecture:
+            raise ValueError("Prediction archive architecture differs from the requested release")
+        if version == "v62" and chain_sha256 is None:
+            raise ValueError("V6.2 scoring requires the expected chain identity SHA-256")
+        if version in ("v61", "v62"):
+            source_key = f"{version}_sources"
+            library_key = f"{version}_graph_library_sha256"
             gate = json.loads((work / "chain_identity.json").read_text())
             ident = status["checkpoint_identity"]
             if (
-                status.get("architecture") != "v61"
-                or ident.get("architecture") != "v61"
-                or gate["arguments"].get("architecture") != "v61"
-                or not ident.get("v61_sources")
-                or ident["v61_sources"] != gate.get("v61_sources")
-                or not status.get("v61_graph_library_sha256")
-                or status["v61_graph_library_sha256"]
-                != gate.get("v61_graph_library_sha256")
+                status.get("architecture") != version
+                or ident.get("architecture") != version
+                or gate["arguments"].get("architecture") != version
+                or not ident.get(source_key)
+                or ident[source_key] != gate.get(source_key)
+                or not status.get(library_key)
+                or status[library_key]
+                != gate.get(library_key)
             ):
                 raise ValueError(
-                    "V6.1 prediction sources do not match its own deployment and training chain"
+                    f"{version} prediction sources do not match its own deployment and training chain"
                 )
+        if version == "v62":
+            from project_config import V62_BACKBONE_SHA, V62_EPOCHS, V62_VAL_INTERVAL
+
+            if (
+                gate.get("backbone_checkpoint_sha256") != V62_BACKBONE_SHA
+                or not re.fullmatch(r"[0-9a-f]{40}", gate.get("code_revision", ""))
+                or not re.fullmatch(r"[0-9a-f]{64}", gate.get("code_greenlight_sha256", ""))
+                or ident.get("epochs") != V62_EPOCHS
+                or ident.get("pretrained", {}).get("file_sha256") != V62_BACKBONE_SHA
+                or best.get("epoch") not in range(V62_VAL_INTERVAL, V62_EPOCHS + 1, V62_VAL_INTERVAL)
+                or status.get("batch") != 1
+                or "5090" not in status.get("gpu", "")
+            ):
+                raise ValueError("V6.2 chain recipe or video device differs from the locked release")
         if manifest["architecture"] == "modern":
             expansion_locked = manifest["expansion"]
             ident = status["checkpoint_identity"]
@@ -189,6 +210,8 @@ def score(archive, output, workers, expansion=None, chain_sha256=None):
                 "modern_sources"
             ),
             "v61_graph_library_sha256": status.get("v61_graph_library_sha256"),
+            **({"v62_graph_library_sha256": status["v62_graph_library_sha256"],
+                "code_revision": gate["code_revision"]} if version=="v62" else {}),
             "validation_source": audit["provenance"],
             "validation_revision": audit["revision"],
             "first_jpeg_sha256": frames,
@@ -223,7 +246,7 @@ def find_matching_archive(inbox, chain_sha256):
     return None
 
 
-def wait_and_score(inbox, output, workers, expansion, chain_sha256, poll_seconds):
+def wait_and_score(inbox, output, workers, expansion, chain_sha256, poll_seconds, architecture=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     lock_path = output.with_name(output.name + ".lock")
     with lock_path.open("a") as lock:
@@ -233,6 +256,7 @@ def wait_and_score(inbox, output, workers, expansion, chain_sha256, poll_seconds
             if (
                 done.get("status") != "complete"
                 or done.get("chain_identity_sha256") != chain_sha256
+                or (architecture is not None and done.get("architecture") != architecture)
                 or (expansion is not None and done.get("expansion") != expansion)
             ):
                 raise ValueError(
@@ -246,7 +270,7 @@ def wait_and_score(inbox, output, workers, expansion, chain_sha256, poll_seconds
         while (archive := find_matching_archive(inbox, chain_sha256)) is None:
             time.sleep(poll_seconds)
         print(f"Matched {archive}", flush=True)
-        score(archive, output, workers, expansion, chain_sha256=chain_sha256)
+        score(archive, output, workers, expansion, chain_sha256=chain_sha256, architecture=architecture)
         print(output, flush=True)
 
 
@@ -254,6 +278,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, nargs="?")
     parser.add_argument("--wait-chain-sha256")
+    parser.add_argument("--architecture", choices=("v61","v62","modern"))
     parser.add_argument("--inbox", type=Path, default=LOCAL_INBOX)
     parser.add_argument("--poll-seconds", type=int, default=30)
     parser.add_argument("--output", required=True, type=Path)
@@ -280,8 +305,9 @@ if __name__ == "__main__":
             args.expansion,
             digest,
             args.poll_seconds,
+            architecture=args.architecture,
         )
     else:
         if args.output.exists():
             parser.error("output already exists")
-        score(args.archive, args.output, args.workers, args.expansion)
+        score(args.archive, args.output, args.workers, args.expansion, architecture=args.architecture)

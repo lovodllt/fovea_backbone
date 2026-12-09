@@ -91,7 +91,7 @@ def add_summary(report):
 
 
 def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, channels_last=False,
-         overflow_graphs=False, architecture=None, audit_video=None, model_options=None, single_graph=False, inspect_buckets=None, failure_profile=None, capture_frame=None, inspect_frame=None):
+         overflow_graphs=False, architecture=None, audit_video=None, model_options=None, single_graph=False, inspect_buckets=None, failure_profile=None, capture_frame=None, inspect_frame=None, initialize=None, stability_check=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--vid-root', type=Path, required=True)
     p.add_argument('--checkpoint', type=Path, required=True)
@@ -121,6 +121,9 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
         from v3.data import eval_geometry, prepare_rgb
         from v4.detector import Detector
         from v4.decode import topk_static, materialize_static, postprocess_candidates
+        model_topk = topk_static
+        if architecture == "v62":
+            from .v62_model import topk_static as model_topk
         dev = torch.device(args.device)
         torch.set_num_threads(1)
         ck = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
@@ -132,8 +135,10 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
         full.to(dev).eval()
         torch.manual_seed(SEED)
         model = model_class(theta=THETA, **(model_options or {})).to(dev).eval()
-        if architecture != 'v61':
-            raise ValueError('Use the V6.1 gate entry')
+        if architecture not in ('v61', 'v62'):
+            raise ValueError('Use the versioned V6 gate entry')
+        if initialize is not None:
+            initialize(model)
         exact_service = True
         production = model_class is not Model
         if configure is not None:
@@ -153,7 +158,12 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
         from .v61_runtime import capture_buckets
         from .modern_checkpoint import v61_sources
 
-        report['v61_sources'] = v61_sources()
+        if architecture == 'v62':
+            from .modern_checkpoint import v62_sources
+
+            report['v62_sources'] = v62_sources()
+        else:
+            report['v61_sources'] = v61_sources()
         report['single_bucket_graph'] = single_graph
         report['component_sample_policy'] = 'first two warm frames per clip, after paired service timing, using their pre-state'
         report['parameters'] = sum(p.numel() for p in model.parameters())
@@ -252,7 +262,7 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
                             if channels_last:
                                 xx = xx.contiguous(memory_format=torch.channels_last)
                             raw, first_state, info = model.step(xx, None, 512, **kwargs)
-                            pred = postprocess_candidates(materialize_static(topk_static(raw, rect)), [g])[0]
+                            pred = postprocess_candidates(materialize_static(model_topk(raw, rect)), [g])[0]
                             return first_state, info, pred
                         v6_ms, (first_state, info, pred) = synchronized_time(dev, cold_v6)
                         copy_tree(state, first_state)
@@ -277,7 +287,7 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
                             launches_before = whole_graph.launches
                             whole_graph.replay()
                             if whole_graph.launches - launches_before != 1:
-                                raise RuntimeError('V6.1 complete-frame path must issue one host graph launch')
+                                raise RuntimeError('Complete-frame path must issue one host graph launch')
                             cand = fcandidates if control else own
                             pred = (postprocess_candidates(materialize_static(cand), [g])[0]
                                     if control else postprocess_graph_candidates(cand, g))
@@ -289,7 +299,7 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
                             chosen = overflow_capacity(active,nt)
                         if chosen is None:
                             raw, new, inf = model.step(image, state, None, preview=route, host_capacity=active, **kwargs)
-                            own = topk_static(raw, rect)
+                            own = model_topk(raw, rect)
                             copy_tree(state, new)
                         else:
                             graph, own, inf = buckets[chosen]
@@ -351,6 +361,9 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
                         row.update(real_live=active,gpu_slots=int(info['executed_slots']),
                                    padding_slots=int(info['executed_slots'])-active,
                                    graph_launches_per_warm_frame=1 if whole is not None else 2)
+                    if whole is not None:
+                        minimum = next(capacity for capacity in capacities if capacity >= active)
+                        row['smallest_bucket'] = chosen == minimum
                     if control_frame:
                         # Both networks/topk execute; both final NMS runs consume
                         # the same Full-high candidate tensors.
@@ -369,6 +382,13 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
                 audit_options = {'whole_frame': whole} if whole is not None else {}
                 report['video_math'] = audit_video(model=model,seqs=seqs,image=image,rect=rect,
                     state=state,route_graph=route_graph,route=route,buckets=buckets,device=dev,**audit_options)
+            if stability_check is not None:
+                report['phase'] = 'deployment_stability'
+                save()
+                report['stability'] = stability_check(
+                    model=model, source=args.vid_root, target_hw=DET_HW, device=dev,
+                    whole=whole, image=image, rect=rect, state=state)
+                save()
             if failure_profile is not None and min(
                     report['summary']['in_band'].get('full_over_v6', {}).values(), default=0.) < SPEED_TARGET:
                 try:

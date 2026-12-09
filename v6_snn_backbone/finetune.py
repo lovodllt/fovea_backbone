@@ -45,28 +45,33 @@ from v5.ddp_train import (
     WORLD,
     STEPS,
 )
-from v5.model import DetectionHead as DeviceLoss, STAT_KEYS
+from v5.model import DetectionHead as DeviceLoss, STAT_KEYS as V61_STAT_KEYS
+from .v62_loss import STAT_KEYS as V62_STAT_KEYS, detection_loss as v62_detection_loss
 from .modern_checkpoint import (
-    architecture_args, backbone_keys, model_for_v61, v61_sources,
+    architecture_args, backbone_keys, model_for_v61, v61_sources, v62_sources,
 )
 
 from project_config import (
     DET_BACKBONE_LR, DET_HEAD_LR, DET_HW as HW, DET_EFFECTIVE_BATCH as EFFECTIVE,
     DET_MICROBATCH, DET_TAIL_IMAGES, EMA_DECAY, EPOCHS, GRAD_CLIP_NORM, PROBE_SECONDS,
-    SEED, WEIGHT_DECAY,
+    SEED, WEIGHT_DECAY, V62_BACKBONE_SHA, V62_EPOCHS, V62_VAL_INTERVAL, V62_ZOOM, V62_CROP,
 )
 
 
 def load_pretrained(model, path, expected):
-    if file_sha256(path) != expected:
+    from .v62_model import Model as V62
+
+    v62 = isinstance(model, V62)
+    if (v62 and expected != V62_BACKBONE_SHA) or file_sha256(path) != expected:
         raise ValueError("Pretraining EMA checkpoint file SHA mismatch")
     checkpoint = torch.load(path, weights_only=True, map_location="cpu")
     identity = checkpoint["identity"]
+    # The accepted E24 file digest binds the original source identity.
     if (
         set(checkpoint) != {"format", "epoch", "score", "identity", "full_ema_sha256", "state_sha256", "backbone"}
         or checkpoint["format"] != "v61_backbone_ema"
         or identity["architecture"] != "v61"
-        or identity["v61_sources"] != v61_sources()
+        or (expected != V62_BACKBONE_SHA and identity["v61_sources"] != v61_sources())
     ):
         raise ValueError("Expected matching clean V6.1 backbone EMA")
     source = checkpoint["backbone"]
@@ -74,6 +79,18 @@ def load_pretrained(model, path, expected):
         raise ValueError("Clean backbone SHA mismatch")
     state = model.state_dict()
     required = {k for k in state if k.startswith(backbone_keys())}
+    if v62:
+        added = {
+            f"stage32.{i}.norm_mem.{name}"
+            for i in range(len(model.stage32)) for name in ("weight", "bias")
+        } | {"c5_out_norm.weight", "c5_out_norm.bias"}
+        for key in sorted(added):
+            value = state[key]
+            if not torch.all(value == (1 if key.endswith(".weight") else 0)):
+                raise ValueError(f"Fresh normalization parameter {key} is not initialized")
+        required -= added
+        if len(required) != 160:
+            raise ValueError("Expected exactly 160 frozen V6.1 backbone keys")
     if not required or set(source) != required:
         raise ValueError(
             f"Native backbone keys differ: missing={sorted(required-set(source))}, "
@@ -84,6 +101,10 @@ def load_pretrained(model, path, expected):
         if value.shape != state[key].shape or value.dtype != state[key].dtype:
             raise ValueError(f"Wrong pretraining dtype/shape for {key}")
     model.load_state_dict({**state, **source}, strict=True)
+    if v62:
+        loaded = model.state_dict()
+        if state_sha({key: loaded[key] for key in required}) != checkpoint["state_sha256"]:
+            raise ValueError("Loaded backbone differs from the locked state")
     return {
         "file_sha256": expected,
         "backbone_state_sha256": state_sha(source),
@@ -94,12 +115,12 @@ def load_pretrained(model, path, expected):
     }
 
 
-def lr_scale(step):
-    if not 1 <= step <= EPOCHS * STEPS:
+def lr_scale(step, epochs=EPOCHS):
+    if not 1 <= step <= epochs * STEPS:
         raise ValueError("Update outside pinned training horizon")
     if step <= STEPS:
         return step / STEPS
-    fraction = (step - STEPS) / ((EPOCHS - 1) * STEPS)
+    fraction = (step - STEPS) / ((epochs - 1) * STEPS)
     return 0.5 * (1 + math.cos(math.pi * fraction))
 
 
@@ -117,14 +138,20 @@ def optimizer_for(model):
     )
 
 
-def step(ddp, opt, batch, device, epoch, update, global_count, hw=HW):
-    x, rect, targets, _ = make_batch(batch, hw, device, epoch=epoch, augment=True)
+def step(ddp, opt, batch, device, epoch, update, global_count, hw=HW, *, v62=False):
+    x, rect, targets, _ = make_batch(
+        batch, hw, device, epoch=epoch, augment=True,
+        augmentation={"zoom": V62_ZOOM, "crop": V62_CROP} if v62 else None,
+    )
     opt.zero_grad(set_to_none=True)
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
         raw, _ = ddp(x, rect)
     if device.type == "cuda" and raw[0]["cls"].dtype != torch.bfloat16:
         raise RuntimeError("BF16 class output required")
-    loss, stats = DeviceLoss.loss_batch_device(ddp.module.head, raw, targets, rect)
+    if v62:
+        loss, stats = v62_detection_loss(raw, targets, rect)
+    else:
+        loss, stats = DeviceLoss.loss_batch_device(ddp.module.head, raw, targets, rect)
     (loss * rank_mean_scale(len(batch), global_count)).backward()
     grad = ddp.module.head.regressor.weight.grad
     if grad is None:
@@ -133,7 +160,7 @@ def step(ddp, opt, batch, device, epoch, update, global_count, hw=HW):
         ddp.parameters(), GRAD_CLIP_NORM, error_if_nonfinite=True
     )
     for group in opt.param_groups:
-        group["lr"] = group["peak_lr"] * lr_scale(update)
+        group["lr"] = group["peak_lr"] * lr_scale(update, V62_EPOCHS if v62 else EPOCHS)
     opt.step()
     return torch.cat(
         (
@@ -199,8 +226,9 @@ def validate_ema(ema, val, args, epoch, identity, device):
         raise ValueError("Validation identity mismatch")
     if row["prediction_sha256"] != file_sha256(args.out / f"pred_e{epoch:03}.json"):
         raise ValueError("Validation prediction changed")
+    interval = V62_VAL_INTERVAL if args.architecture == "v62" else 3
     validated = []
-    for evaluated in range(3, epoch + 1, 3):
+    for evaluated in range(interval, epoch + 1, interval):
         current = json.loads((args.out / f"metrics_e{evaluated:03}.json").read_bytes())
         if current["epoch"] != evaluated or current["identity"] != identity:
             raise ValueError("Validation history identity mismatch")
@@ -226,7 +254,7 @@ def validate_ema(ema, val, args, epoch, identity, device):
         "comparison": "strict maximum AP, first epoch wins ties",
     }
     atomic_json(args.out / "best_ema.json", record)
-    if epoch == EPOCHS:
+    if epoch == identity["epochs"]:
         atomic_json(args.out / "COMPLETE.json", {
             "epoch": epoch,
             "updates": epoch * STEPS,
@@ -257,6 +285,8 @@ def ema_tick(ema_params, model_params):
 def probe(
     args, rank, device, dataset, model, ddp, opt, ema_params, model_params, identity
 ):
+    v62 = args.architecture == "v62"
+    stat_keys = V62_STAT_KEYS if v62 else V61_STAT_KEYS
     if args.resume or args.probe_seconds < PROBE_SECONDS or not math.isfinite(args.probe_seconds):
         raise ValueError(
             "Probe requires an isolated run with at least 120 steady seconds"
@@ -279,7 +309,7 @@ def probe(
     torch.cuda.synchronize(device)
     dist.barrier()
     start_tail = time.monotonic()
-    tail_metrics = step(ddp, opt, tail, device, 1, 1, DET_TAIL_IMAGES)
+    tail_metrics = step(ddp, opt, tail, device, 1, 1, DET_TAIL_IMAGES, v62=v62)
     ema_tick(ema_params, model_params)
     torch.cuda.synchronize(device)
     tail_time = time.monotonic() - start_tail
@@ -291,7 +321,7 @@ def probe(
     it = iter(loader)
     for i in range(3):
         group = list(next(it))
-        step(ddp, opt, group, device, 1, i + 2, EFFECTIVE)
+        step(ddp, opt, group, device, 1, i + 2, EFFECTIVE, v62=v62)
         ema_tick(ema_params, model_params)
     before = agreed_state(model)
     sampled = []
@@ -310,7 +340,7 @@ def probe(
     data_wait = 0.0
     signal = torch.zeros((), dtype=torch.int32, device=device)
     epoch = 1
-    totals = torch.zeros(3 + len(STAT_KEYS), device=device)
+    totals = torch.zeros(3 + len(stat_keys), device=device)
     try:
         while True:
             requested = time.monotonic()
@@ -326,7 +356,7 @@ def probe(
             data_wait += time.monotonic() - requested
             if len(group) != DET_MICROBATCH:
                 raise ValueError("Steady probe requires exactly B4 on each rank")
-            totals += step(ddp, opt, group, device, epoch, updates + 5, EFFECTIVE)
+            totals += step(ddp, opt, group, device, epoch, updates + 5, EFFECTIVE, v62=v62)
             ema_tick(ema_params, model_params)
             updates += 1
             local_images += len(group)
@@ -362,7 +392,7 @@ def probe(
             "tail_images": tail_count,
             "tail_seconds": tail_time,
             "tail_positive_points": int(
-                tail_metrics[3 + STAT_KEYS.index("positive_points")]
+                tail_metrics[3 + stat_keys.index("positive_points")]
             ),
             "tail_ground_truth_sha256": [
                 dataset.rows[i]["annotation_sha256"] for i, _ in source
@@ -436,13 +466,23 @@ def train(args, rank, device):
     )
     if len(train_data) != TRAIN or (val is not None and len(val) != VAL):
         raise ValueError("Expected locked 6471/548 DET images")
-    model = model_for_v61()
+    v62 = args.architecture == "v62"
+    stat_keys = V62_STAT_KEYS if v62 else V61_STAT_KEYS
+    epochs = V62_EPOCHS if v62 else EPOCHS
+    interval = V62_VAL_INTERVAL if v62 else 3
+    augmentation = {"zoom": V62_ZOOM, "crop": V62_CROP} if v62 else None
+    if v62:
+        from .v62_model import Model
+
+        model = Model()
+    else:
+        model = model_for_v61()
     pretrain = load_pretrained(model, args.pretrain_ema, args.pretrain_sha256)
     identity = {
         "arm": "v6_production",
         "architecture": args.architecture,
         "seed": SEED,
-        "epochs": EPOCHS,
+        "epochs": epochs,
         "effective_batch": EFFECTIVE,
         "physical_batch": DET_MICROBATCH,
         "world_size": WORLD,
@@ -458,8 +498,11 @@ def train(args, rank, device):
             for s in ("train", "val")
         },
         "sources_sha256": {str(Path(__file__)): file_sha256(Path(__file__))},
-        "v61_sources": v61_sources(),
+        **({"v62_sources": v62_sources()} if v62 else {"v61_sources": v61_sources()}),
     }
+    if v62:
+        identity["recipe"]["augmentation"] = {key: list(value) for key, value in augmentation.items()}
+        identity["recipe"]["validation_interval"] = interval
     model.to(device)
     ddp = DistributedDataParallel(
         model,
@@ -501,18 +544,18 @@ def train(args, rank, device):
             ema.load_state_dict(ck["ema"], strict=True)
             truncate_epochs(history, start)
         del ck
-        if start and start % 3 == 0:
+        if start and start % interval == 0:
             shared_validation(ema, val, args, start, identity, device, rank)
     elif last.exists() or history.exists():
         raise FileExistsError("Use --resume for existing training")
     group_index = []
     loader = batches(train_data, group_index, args.workers)
-    for epoch in range(start + 1, EPOCHS + 1):
+    for epoch in range(start + 1, epochs + 1):
         model.train()
         began = time.monotonic()
         order = epoch_order(TRAIN, epoch)
         group_index[:] = split_groups(order, rank)
-        totals = torch.zeros(3 + len(STAT_KEYS), device=device, dtype=torch.float64)
+        totals = torch.zeros(3 + len(stat_keys), device=device, dtype=torch.float64)
         seen = 0
         for i, items in enumerate(loader, 1):
             rows = list(items)
@@ -526,7 +569,7 @@ def train(args, rank, device):
                 raise ValueError("Rank loader order differs from frozen sequence")
             update = (epoch - 1) * STEPS + i
             global_count = DET_TAIL_IMAGES if i == STEPS else EFFECTIVE
-            totals += step(ddp, opt, rows, device, epoch, update, global_count)
+            totals += step(ddp, opt, rows, device, epoch, update, global_count, v62=v62)
             seen += len(rows)
             if rank == 0:
                 ema_tick(ema_params, model_params)
@@ -545,7 +588,10 @@ def train(args, rank, device):
         rng = gather(rng_state(device))
         if rank == 0:
             metrics = totals.cpu().tolist()
-            by_point = dict(zip(STAT_KEYS, metrics[3:], strict=True))
+            by_point = dict(zip(stat_keys, metrics[3:], strict=True))
+            if v62:
+                for key in stat_keys[1:]:
+                    by_point[key] /= TRAIN
             if not by_point["positive_points"] or metrics[2] <= 0:
                 raise RuntimeError(
                     "No valid positives or regressor gradient for this epoch"
@@ -564,7 +610,7 @@ def train(args, rank, device):
                     elapsed=time.monotonic() - began,
                     order_sha256=order_hash(train_data.rows, order),
                     augmentation_sha256=augmentation_hash(
-                        train_data.rows, order, epoch
+                        train_data.rows, order, epoch, augmentation=augmentation
                     ),
                     **by_point,
                 ),
@@ -585,7 +631,7 @@ def train(args, rank, device):
                 args.out / "curves.json",
                 [json.loads(line) for line in history.read_text().splitlines() if line],
             )
-        if epoch % 3 == 0:
+        if epoch % interval == 0:
             shared_validation(ema, val, args, epoch, identity, device, rank)
         else:
             dist.barrier()

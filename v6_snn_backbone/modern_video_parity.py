@@ -46,7 +46,7 @@ def peak(values):
     return maximum, index
 
 
-def compare_frame(preds, gold, previous, active, th, tw):
+def compare_frame(preds, gold, previous, active, th, tw, raw_keys=RAW_KEYS, probability_key="ctr"):
     """Return one small device vector per level, with flattened peak indices."""
     rows = []
     for level, side in enumerate((4, 2, 1)):
@@ -54,7 +54,11 @@ def compare_frame(preds, gold, previous, active, th, tw):
             active.reshape(th, tw).repeat_interleave(side, 0).repeat_interleave(side, 1)
         )
         silent = ~mask.reshape(1, -1, 1)
-        for key in (*RAW_KEYS, "box"):
+        if preds[str(level)].keys() != gold[str(level)].keys():
+            raise ValueError(f"Prediction fields differ at P{level + 3}")
+        for key in (*raw_keys, "box"):
+            if key not in gold[str(level)]:
+                continue
             actual = preds[str(level)][key]
             expected = gold[str(level)][key]
             if actual.shape != expected.shape:
@@ -71,7 +75,7 @@ def compare_frame(preds, gold, previous, active, th, tw):
                 maximum, ulp_at = peak((ulp_order(actual) - ulp_order(expected)).abs().masked_fill(~live,0))
                 threshold=torch.maximum(bf16_step_at_magnitude(actual,expected),torch.full_like(diff,2.**-7))
                 bad=((diff>threshold)&live).sum()
-                if key=='ctr':
+                if key == probability_key:
                     # FP32 sigmoid, then quantize to BF16 before counting the
                     # monotonic BF16 representable-step distance.
                     pa=torch.sigmoid(actual.float());pb=torch.sigmoid(expected.float())
@@ -120,12 +124,13 @@ def compare_frame(preds, gold, previous, active, th, tw):
     return torch.stack(rows)
 
 
-def add_peaks(result, rows, frame, tw):
+def add_peaks(result, rows, frame, tw, gold, raw_keys=RAW_KEYS, probability_key="ctr"):
+    layout = [(level, key) for level in range(3) for key in (*raw_keys, "box")
+              if key in gold[str(level)]]
     for i, row in enumerate(rows):
-        level, kind = divmod(i, len(RAW_KEYS) + 1)
-        key = (*RAW_KEYS, "box")[kind]
+        level, key = layout[i]
         finite, absolute, abs_at, ulp, ulp_at, changed, silent, silent_at, bad, prob_ulp, prob_bad, prob_abs, prob_abs_at, prob_abs_bad = row
-        channels = {"cls": 10, "box_logits": 4, "ctr": 1, "box": 4}[key]
+        channels = gold[str(level)][key].shape[-1]
         width = tw * (4, 2, 1)[level]
         field = result.setdefault(
             f"p{level + 3}.{key}",
@@ -136,7 +141,7 @@ def add_peaks(result, rows, frame, tw):
         field["raw_tolerance_failures"] = field.get("raw_tolerance_failures",0) + int(bad)
         field["sigmoid_probability_ulp_failures"] = field.get("sigmoid_probability_ulp_failures",0) + int(prob_bad)
         field['sigmoid_probability_abs_ulp_failures']=field.get('sigmoid_probability_abs_ulp_failures',0)+int(prob_abs_bad)
-        if key=='ctr' and ('max_sigmoid_probability_abs' not in field or prob_abs>field['max_sigmoid_probability_abs']):
+        if key == probability_key and ('max_sigmoid_probability_abs' not in field or prob_abs>field['max_sigmoid_probability_abs']):
             field['max_sigmoid_probability_abs']=prob_abs
             field['max_sigmoid_probability_abs_at']=int(prob_abs_at)
         field["max_sigmoid_probability_ulp"] = max(field.get("max_sigmoid_probability_ulp",0),int(prob_ulp))
@@ -182,7 +187,8 @@ def silent_shallow_counts(current,previous,active,th,tw):
 
 def verify_stream(
     *, model, seqs, image, rect, state, route_graph, route, buckets, device,
-    read_features=features_from_state, read_spatial_cache=None, whole_frame=None
+    read_features=features_from_state, read_spatial_cache=None, whole_frame=None,
+    read_gold=None, raw_keys=RAW_KEYS, probability_key="ctr"
 ):
     """Replay all seven contiguous 64-frame windows after service timing ends."""
     from .stream_smoke import load_rgb
@@ -209,6 +215,7 @@ def verify_stream(
             raise ValueError(f"nonconsecutive frame IDs in {name}")
         totals = {}
         previous = None
+        previous_gold = None
         previous_shallow=None
         shallow_changes={}
         dropped = 0
@@ -246,15 +253,19 @@ def verify_stream(
                     graph, _, info = buckets[bucket]
                     replay_bucket(graph, count)
             preds = state["preds"]
-            gold = dense_gold(model, read_features(state, th, tw))
-            rows = compare_frame(preds, gold, previous, info["active"], th, tw)
+            if read_gold is None:
+                gold = dense_gold(model, read_features(state, th, tw))
+            else:
+                previous_gold = read_gold(model, state, info["active"], previous_gold)
+                gold = previous_gold["preds"]
+            rows = compare_frame(preds, gold, previous, info["active"], th, tw, raw_keys, probability_key)
             numbers = torch.cat((rows.flatten(), info["dropped"].float().reshape(-1)))
             values = numbers.tolist()
             add_peaks(
                 totals,
                 [values[i : i + 14] for i in range(0, len(values) - 1, 14)],
                 frame,
-                tw,
+                tw, gold, raw_keys, probability_key,
             )
             dropped += int(values[-1])
             shallow = (shallow_cache(state['backbone']['shallow'])
@@ -296,9 +307,9 @@ def verify_stream(
         "raw_tolerance_failures":raw_failures,
         "sigmoid_probability_ulp_failures":probability_failures,
         "sigmoid_probability_abs_ulp_failures":probability_abs_failures,
-        "probability_absolute_rule":"FP32 sigmoid absolute difference <= upward BF16 ULP at max probability, active ctr points",
+        "probability_absolute_rule":f"FP32 sigmoid absolute difference <= upward BF16 ULP at max probability, active {probability_key} points",
         "raw_rule":"abs(a-b) <= max(1 BF16 upward ULP at max(abs(a),abs(b)), 2^-7), active points",
-        "probability_rule":"sigmoid in FP32, then BF16 quantization, at most 1 BF16 representable step, active ctr points",
+        "probability_rule":f"sigmoid in FP32, then BF16 quantization, at most 1 BF16 representable step, active {probability_key} points",
         "frames": 448,
         "cold_frames": 7,
         "warm_frames": 441,

@@ -91,7 +91,8 @@ def batches(dataset, groups, workers):
     )
 
 
-def augmentation_hash(rows, order, epoch):
+def augmentation_hash(rows, order, epoch, *, augmentation=None):
+    augmentation = augmentation or {}
     seq = hashlib.sha256()
     for index, flip in order:
         row = rows[index]
@@ -101,7 +102,8 @@ def augmentation_hash(rows, order, epoch):
             "requested_flip": flip,
             "original_hw": (row["height"], row["width"]),
         }
-        payload = (row["id"], asdict(augmentation_parameters(target, epoch)))
+        parameters = augmentation_parameters(target, epoch, **augmentation)
+        payload = (row["id"], asdict(parameters))
         seq.update(
             (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode()
         )

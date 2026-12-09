@@ -1,0 +1,117 @@
+{
+  "status": "complete",
+  "archive_sha256": "15c636651f6d2d8f2d38425b084736910bcbff5c60563217839d3a4a87d2adb6",
+  "chain_identity_sha256": "189c76c4a42105ae8c66ecfcce7dae43f51e1812a73ed587242153505ead8910",
+  "architecture": "v61",
+  "expansion": null,
+  "checkpoint_sha256": "a19cb3d00f8b3000ea7290bcfd224ab3674cbb0e314553f0d4378f260f09c2fa",
+  "state_sha256": "f9b32ac6698ba51317498d05ff5b4e6f0f9d0a64047b79c39497badc4815e727",
+  "sequence_counts": {
+    "uav0000086_00000_v": 464,
+    "uav0000117_02622_v": 349,
+    "uav0000137_00458_v": 233,
+    "uav0000182_00000_v": 363,
+    "uav0000268_05773_v": 978,
+    "uav0000305_00000_v": 184,
+    "uav0000339_00001_v": 275
+  },
+  "modern_sources": null,
+  "v61_graph_library_sha256": "6aaf3f8602ed71e8ba333e4ea1329ad8d923c25df7902830af672e3dd9de72f4",
+  "validation_source": "third-party mirror; author full archive not compared",
+  "validation_revision": "1468f1aa5d6748ddf27c7514c4e25214ba2d0a50",
+  "first_jpeg_sha256": {
+    "uav0000086_00000_v": "b2fc112f404bb118b312f4f847ba5d6f1221bb15aad70005a6f5c5546bb43a07",
+    "uav0000117_02622_v": "427a3304098af126b3d3f2b77ba531d82de5ef6c642ec4f1e184d3a94fbf032a",
+    "uav0000137_00458_v": "e27e335b5f519a7bd1e4c95300920594a97bb8cdc1e7f30290584d49ca1d75d8",
+    "uav0000182_00000_v": "3a93fcaf06c06727eb23c7f641feebb41528209c1bcd84993938c893894fddd9",
+    "uav0000268_05773_v": "e002d03e8a483bf20da6951f7e3d95613cb6641dbd31cb3981457d0e0c08f316",
+    "uav0000305_00000_v": "0777f29e7b972be556526b359ff8c84692076b623356299e0be9039fa6c65dad",
+    "uav0000339_00001_v": "28abe63399047e8ca86787a9db9d02d1baee451b3f6ecb42006c8900a6f5e5e4"
+  },
+  "scores": {
+    "dense": {
+      "AP": 20.50452241728172,
+      "AP50": 46.3488674675854,
+      "AP75": 14.970460268109708,
+      "AR500": 39.75169496153554,
+      "author_evalClass_sequence_weights": [
+        7,
+        7,
+        5,
+        6,
+        6,
+        5,
+        5,
+        3,
+        1,
+        6
+      ],
+      "workers": 2,
+      "elapsed_seconds": 803.4861677750014,
+      "scope": "class-parallel equivalent author scoring; no average of per-sequence AP",
+      "author_commit": "b5712fbf787a96dea4343475bcea2c849328215b",
+      "predictions_sha256": {
+        "uav0000086_00000_v.txt": "c3c67bc073cfb9708625f4106d7ea090c7a66490405624d04d78726a3b7aa00b",
+        "uav0000117_02622_v.txt": "c562a70c39bd4666a8462456389bb949d10cbf9f14e30693edb2644c1fb71c5c",
+        "uav0000137_00458_v.txt": "4da5068166c8dad70dfeb0f5c5519d1ea5e31b2f5a3df52ce501a81e7ebcfa17",
+        "uav0000182_00000_v.txt": "18d804a5ed6a1d011959ac2316c732ade7a222bff616755401a5651696d4bd82",
+        "uav0000268_05773_v.txt": "348ec88828ce0e271bd6a583a859c5ad40ebe23170b20a9e049446539da28552",
+        "uav0000305_00000_v.txt": "c2f8a7a32211106a19ead424ee278a6f6c90f79acb7097719e789f4390108dbf",
+        "uav0000339_00001_v.txt": "75b9f1ec3f63e7122eac68da2064d5e23651e2dd906c62b293aa6dc5996482da"
+      },
+      "gt_sha256": {
+        "uav0000086_00000_v.txt": "3a6942ae4692f3e129a7b39539c653648d8bf57a77bc37a7a38ce16bb8fb1bcd",
+        "uav0000117_02622_v.txt": "31658130cfc9a03b86c6cdb888d6655bff80917a872a72c49d9265a2370815c1",
+        "uav0000137_00458_v.txt": "f055c20516df44a7092500e868830ac3a07f24e02f3241992ff211e3438887cc",
+        "uav0000182_00000_v.txt": "d463eda76e1fb9eb5d94a6edc04df34e8723bb80206b28e99cd364e8616a3db4",
+        "uav0000268_05773_v.txt": "0ec45408deafc855d4d1e06cddff24c002e7423f27ca28dedd0becedff978ec7",
+        "uav0000305_00000_v.txt": "6414b5f6ab2e35cb20d04a226438b58f69bb89ece8561fb471a8fa1b687a5280",
+        "uav0000339_00001_v.txt": "e7f17b7132ef3c08b1f4818f6931af8c76228f7c3b0958f3e974341c4bc53a2a"
+      },
+      "integral_path": "validated equivalent cumsum",
+      "integral_sha256": "d3d51c449eba75b719a08ecab7cfb361a8e9a3d54e29b38e1f0a05b8c0e21d54"
+    },
+    "event": {
+      "AP": 0.18253932049209146,
+      "AP50": 0.4585399359181341,
+      "AP75": 0.09041164325305374,
+      "AR500": 0.8737603350315342,
+      "author_evalClass_sequence_weights": [
+        7,
+        7,
+        5,
+        6,
+        6,
+        5,
+        5,
+        3,
+        1,
+        6
+      ],
+      "workers": 2,
+      "elapsed_seconds": 799.1717934473418,
+      "scope": "class-parallel equivalent author scoring; no average of per-sequence AP",
+      "author_commit": "b5712fbf787a96dea4343475bcea2c849328215b",
+      "predictions_sha256": {
+        "uav0000086_00000_v.txt": "4590805b3903484b1042e618e2f7f617880f0a4cf45e0b297c577e5027429819",
+        "uav0000117_02622_v.txt": "1fc99d1b6bf77681a47b0774692cf24140dfdd9e748c55275e16cd614e5b0b16",
+        "uav0000137_00458_v.txt": "0ec473321c00e39d0f496007ac1c72b3628616bda3ebecddafb116088272d8fc",
+        "uav0000182_00000_v.txt": "a9a0223ff5739195007947bdfbd0edc975922cce09e9f33c5f9dd7643e2259ee",
+        "uav0000268_05773_v.txt": "2bc5854e7ce6c20a7e15dd94f9f2fb0497373a380c775a7c368342aa4c795254",
+        "uav0000305_00000_v.txt": "4e365f4b4a9e5c417dd34a79d80a501190a8d9f81c870a4590e3024e4369796f",
+        "uav0000339_00001_v.txt": "ac3d798a831ec0e6e1057690f6dee6bb05109b6b208f6fb7ba38278e20531932"
+      },
+      "gt_sha256": {
+        "uav0000086_00000_v.txt": "3a6942ae4692f3e129a7b39539c653648d8bf57a77bc37a7a38ce16bb8fb1bcd",
+        "uav0000117_02622_v.txt": "31658130cfc9a03b86c6cdb888d6655bff80917a872a72c49d9265a2370815c1",
+        "uav0000137_00458_v.txt": "f055c20516df44a7092500e868830ac3a07f24e02f3241992ff211e3438887cc",
+        "uav0000182_00000_v.txt": "d463eda76e1fb9eb5d94a6edc04df34e8723bb80206b28e99cd364e8616a3db4",
+        "uav0000268_05773_v.txt": "0ec45408deafc855d4d1e06cddff24c002e7423f27ca28dedd0becedff978ec7",
+        "uav0000305_00000_v.txt": "6414b5f6ab2e35cb20d04a226438b58f69bb89ece8561fb471a8fa1b687a5280",
+        "uav0000339_00001_v.txt": "e7f17b7132ef3c08b1f4818f6931af8c76228f7c3b0958f3e974341c4bc53a2a"
+      },
+      "integral_path": "validated equivalent cumsum",
+      "integral_sha256": "d3d51c449eba75b719a08ecab7cfb361a8e9a3d54e29b38e1f0a05b8c0e21d54"
+    }
+  }
+}

@@ -106,6 +106,9 @@ def capture_frame(model,image,state,rect,capacities,*,library,mark=None):
     from .prod_model import _decode_stream_tree
     from .smoke import clone_tree,copy_tree,stream_state_writes
     from .modern_single import STAGES
+    update_cached = getattr(model, 'update_cached', None)
+    if update_cached is not None:
+        from .v62_model import topk_static
     h,w=image.shape[-2:]
     n=(h//32)*(w//32)
     caps=tuple(sorted(set(int(v) for v in capacities)))
@@ -122,8 +125,10 @@ def capture_frame(model,image,state,rect,capacities,*,library,mark=None):
     def stamp(label):
         if mark is not None:mark(label)
     route_graph,route=_record_keep(lambda:model.route_preview(image,state),dev)
+    copy_tree(route, model.route_preview(image, state))
     # Allocate stable common outputs before capturing any candidate graph.
-    initial_features=(sh['c3'],back['c4_blocks']['3'],back['memory32'].transpose(1,2).reshape(1,384,h//32,w//32))
+    c5 = back['c5_det'] if update_cached is not None else back['memory32'].transpose(1,2).reshape(1,384,h//32,w//32)
+    initial_features=(sh['c3'],back['c4_blocks']['3'],c5)
     prototype=topk_static(model._raw(state['preds'],initial_features,rect),rect)
     candidates=[{name:value.clone() for name,value in level.items()} for level in prototype]
     diag={'active':route['active'],'active_count':route['active_count'],
@@ -157,7 +162,10 @@ def capture_frame(model,image,state,rect,capacities,*,library,mark=None):
                     image,back,route,ids,valid,cap,position_table=position_table)
                 copy_tree(back,updated)
                 stamp('deep')
-                if k and cap<=512:
+                if k and update_cached is not None:
+                    update_cached(features, state, ids, valid, direct=True)
+                    stamp('fpn');stamp('head')
+                elif k and cap<=512:
                     def gather(field,addresses,tile):
                         patch=read_masked_core(field,addresses,valid,tile)
                         tw=field.shape[-1]//tile

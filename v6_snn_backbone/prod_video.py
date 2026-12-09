@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 import torch
 
-from .modern_checkpoint import (architecture_args, model_for_v61, v61_sources, capture_v61_frame, v61_library)
+from .modern_checkpoint import (architecture_args, model_for_v61, v61_sources, v62_sources, capture_v61_frame, v61_library)
 from .smoke import capture, clone_tree, copy_tree, digest, percentile
 from .v61_runtime import postprocess_graph_candidates
 from stage1.train import state_sha
@@ -179,6 +179,9 @@ def main():
     annotations=args.vid_root/'annotations'
     if {p.stem for p in annotations.glob('*.txt')} != {n for n,_ in sequences}:
         raise ValueError('VID annotations must match the seven sequence names')
+    v62=args.architecture=='v62'
+    if v62 and not args.inference_only:
+        parser.error('V6.2 official scoring runs on the workstation')
     if args.score_only:
         meta=json.loads((args.output/'status.json').read_text())
         if meta.get('status') != 'inference_complete':
@@ -189,6 +192,8 @@ def main():
         parser.error('inference requires checkpoint, both SHA values, and checkpoint-meta')
     if not torch.cuda.is_available() or not args.device.startswith('cuda'):
         raise RuntimeError('inference requires CUDA')
+    if v62 and '5090' not in torch.cuda.get_device_name(torch.device(args.device)):
+        raise RuntimeError('V6.2 official VID inference requires an RTX 5090')
     if digest(args.checkpoint)!=args.checkpoint_sha256:
         raise ValueError('checkpoint SHA-256 mismatch')
     best=json.loads(args.checkpoint_meta.read_text())
@@ -202,9 +207,17 @@ def main():
     if ck.get('identity',{}).get('architecture','prod') != args.architecture:
         raise ValueError('checkpoint architecture differs from inference')
     torch.set_num_threads(1)
-    if ck['identity']['v61_sources'] != v61_sources():
-        raise ValueError('V6.1 detector source mismatch')
-    model=model_for_v61(theta=THETA)
+    source_key=f'{args.architecture}_sources'
+    sources=v62_sources() if v62 else v61_sources()
+    if ck['identity'][source_key] != sources:
+        raise ValueError(f'{args.architecture} detector source mismatch')
+    from .v61_model import enable_deployment
+    if v62:
+        from .v62_model import Model, topk_static as detector_topk
+        model=Model(theta=THETA)
+    else:
+        model=model_for_v61(theta=THETA)
+        detector_topk=topk_static
     model.load_state_dict(ck['model'],strict=True)
     model.to(args.device).eval()
     if digest(args.full_high_checkpoint)!=FULL_HIGH_SHA:
@@ -227,7 +240,6 @@ def main():
     full_high.to(args.device,memory_format=torch.channels_last).eval()
     del full_ck
 
-    from .v61_model import enable_deployment
     model.to(memory_format=torch.channels_last)
     enable_deployment(model)
     dev=torch.device(args.device)
@@ -237,9 +249,9 @@ def main():
     meta={'status':'incomplete','checkpoint_sha256':args.checkpoint_sha256,
           'ema_state_sha256':args.state_sha256,'checkpoint_identity':ck.get('identity'),
           'checkpoint_epoch':ck.get('epoch'),'det_best_metadata':best,'theta':THETA,'fixed_threshold_not_tuned_on_vid':True,
-          'architecture':'v61', 'v61_graph_library_sha256':digest(v61_library()),
-          'model_source_sha256':digest(Path(__file__).with_name('prod_model.py')),
-          'shallow_source_sha256':digest(Path(__file__).with_name('prod_shallow.py')),
+          'architecture':args.architecture, f'{args.architecture}_graph_library_sha256':digest(v61_library()),
+          'model_source_sha256':digest(Path(__file__).with_name(f'{args.architecture}_model.py')),
+          'shallow_source_sha256':digest(Path(__file__).with_name('modern_shallow.py')),
           'gpu':torch.cuda.get_device_name(dev),'batch':1,'precision':'BF16 autocast',
           'full_high_reference':None if full_high is None else {
               'checkpoint':str(args.full_high_checkpoint), 'checkpoint_sha256':FULL_HIGH_SHA,
@@ -272,7 +284,7 @@ def main():
                 for _ in range(2):
                     _=model.route_preview(image,state)
                     raw,_,_=model.step(image,None,512,valid_rects=rect)
-                    _=topk_static(raw,rect)
+                    _=detector_topk(raw,rect)
             torch.cuda.current_stream(dev).wait_stream(side)
             total=(image.shape[-2]//32)*(image.shape[-1]//32)
             caps=tuple(sorted({c for c in (768,1024,1536,total) if 512<c<=total}))
@@ -280,7 +292,7 @@ def main():
             dense=torch.cuda.CUDAGraph()
             with torch.cuda.graph(dense):
                 raw,_,_=model.step(image,None,512,valid_rects=rect)
-                dense_candidates=topk_static(raw,rect)
+                dense_candidates=detector_topk(raw,rect)
             full_graph=None
             if full_high is not None:
                 warm_stream=torch.cuda.Stream(device=dev)
@@ -321,14 +333,14 @@ def main():
                                         active=tiles=None;bucket=None;fallback=False
                                     elif index==0:
                                         raw,new,info=model.step(image,None,512,valid_rects=rect)
-                                        copy_tree(state,new);cand=topk_static(raw,rect)
+                                        copy_tree(state,new);cand=detector_topk(raw,rect)
                                         active=None;tiles=info['active'].numel();bucket='cold';fallback=False
                                     else:
                                         graph,cand,info=whole
                                         launches_before=graph.launches
                                         graph.replay()
                                         if graph.launches-launches_before != 1:
-                                            raise RuntimeError('V6.1 complete frame issued unexpected graph launch count')
+                                            raise RuntimeError(f'{args.architecture} complete frame issued unexpected graph launch count')
                                         active=None;tiles=info['active'].numel();bucket=None;fallback=False
                                     pred=postprocess_graph_candidates(cand,geometry)
                                     return pred,active,tiles,info,bucket,fallback,cand

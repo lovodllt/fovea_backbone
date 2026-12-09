@@ -155,8 +155,7 @@ class Model(ModernModel):
             return torch.where(valid.reshape(-1,1,1,1),patches,torch.zeros_like(patches))
         return read_masked_core(field,ids,valid,tile)
 
-    def _deep(self,c3,back,ids,valid,cold,*,position_table=None):
-        b,_,h8,w8=c3.shape;h16,w16=h8//2,w8//2;th,tw=h16//2,w16//2
+    def _spatial_deep(self,c3,back,ids,valid,cold):
         k=ids.shape[1]
         direct=(not cold and getattr(self,'_v61_direct',False) and c3.is_cuda and not torch.is_grad_enabled())
         if direct:self._v61_direct_calls+=1
@@ -165,13 +164,9 @@ class Model(ModernModel):
             blocks4=self.shallow._dense_stage(self.c4_blocks,down4)
             down5=self.c5_norm(self.c5_down(blocks4[-1]))
             blocks5=self.shallow._dense_stage(self.c5_blocks,down5)
-            # Cold cross-attention uses real current C5 semantic neighborhoods;
-            # zero-valued memory would make its Q/K/V projections untrainable.
-            memory=blocks5[-1].flatten(2).transpose(1,2)
         else:
             down4=back['c4_down'];blocks4=tuple(back['c4_blocks'][str(i)] for i in range(4))
             down5=back['c5_down'];blocks5=tuple(back['c5_blocks'][str(i)] for i in range(2))
-            memory=back['memory32']
             if k:
                 patch=self._direct_read(c3,ids,valid,4,0) if direct else self._read_patches(c3,ids,valid,4)
                 update=self.c4_norm(self.c4_down(patch))
@@ -183,7 +178,13 @@ class Model(ModernModel):
                 down5=self._direct_write(down5,update,ids,valid,1) if direct else self.shallow._write_core(down5,update,ids,valid,1)
                 blocks5=(self._direct_stage(self.c5_blocks,down5,blocks5,ids,valid,1) if direct else
                          self.shallow._stage(self.c5_blocks,down5,blocks5,ids,valid,1,False))
-        if k:memory=self._attention(blocks5[-1],memory,ids,valid,th,tw,direct=direct,
+        return down4,blocks4,down5,blocks5,direct
+
+    def _deep(self,c3,back,ids,valid,cold,*,position_table=None,motion=None):
+        down4,blocks4,down5,blocks5,direct=self._spatial_deep(c3,back,ids,valid,cold)
+        b,_,th,tw=down5.shape
+        memory=blocks5[-1].flatten(2).transpose(1,2) if cold else back['memory32']
+        if ids.shape[1]:memory=self._attention(blocks5[-1],memory,ids,valid,th,tw,direct=direct,
                                     position_table=position_table)
         c4=blocks4[-1]
         c5=memory.transpose(1,2).reshape(b,384,th,tw)
@@ -200,7 +201,7 @@ class Model(ModernModel):
         if not cold:sh['threshold']=preview['threshold']
         _,c3,sh,info=self.shallow(image,sh,k=bucket,threshold=None if cold else preview['threshold'],
             route_precomputed=None if cold else preview,host_capacity=host_capacity)
-        features,caches=self._deep(c3,state,info['indices'],info['valid'],cold)
+        features,caches=self._deep(c3,state,info['indices'],info['valid'],cold,motion=preview)
         back={'shallow':_encode_stream_tree(sh),'low':preview['low'],
               'heat':caches['memory32'].float().square().mean(-1).sqrt().clamp(0,1),**caches}
         out={'active':info['active'],'active_count':info['active'].sum(1),'indices':info['indices'],
@@ -214,7 +215,7 @@ class Model(ModernModel):
         if image.shape[0]!=1 or ids.ndim!=2 or ids.shape!=valid.shape:
             raise ValueError('B1 and matching ids/valid required')
         sh=_decode_stream_tree(back['shallow']);c3=sh['blocks3'][-1]
-        features,caches=self._deep(c3,back,ids,valid,False,position_table=position_table)
+        features,caches=self._deep(c3,back,ids,valid,False,position_table=position_table,motion=preview)
         b,_,h,w=image.shape;n=(h//32)*(w//32);k=ids.shape[1]
         scratch=n+torch.arange(k,device=image.device)[None,:]
         address=torch.where(valid,ids,scratch.expand(b,-1))

@@ -1,4 +1,4 @@
-"""Run V6.1 using the project configuration."""
+"""Run V6.1 or V6.2 using the project configuration."""
 import argparse
 import fcntl
 import hashlib
@@ -16,10 +16,15 @@ if cfg.REPO == cfg.CLUSTER_CODE:
     sys.path.append(str(cfg.EVAL_DEPS))
 
 
-def check(device):
+def check(device, architecture):
     import torch
     from v6_snn_backbone import finetune, pretrain, prod_video
-    from v6_snn_backbone.v61_model import Model, enable_deployment
+    from v6_snn_backbone.v61_model import enable_deployment
+    if architecture=='v62':
+        from v6_snn_backbone.v62_model import Model
+        from vid_firstday import v62_gate
+    else:
+        from v6_snn_backbone.v61_model import Model
     from vid_firstday import prod_chain, score_final, v61_gate
     for name, expected in prod_video.FULL_HIGH_GATE_SOURCES.items():
         if hashlib.sha256((cfg.REPO / name).read_bytes()).hexdigest() != expected:
@@ -58,15 +63,35 @@ def main():
     parser.add_argument('--gpu',type=int,default=0)
     parser.add_argument('--device',choices=('cpu','cuda'),default='cpu')
     parser.add_argument('--det-only',action='store_true',help='Require a completed COCO chain before fine-tuning')
+    parser.add_argument('--architecture', choices=('v61','v62'), default='v61')
+    parser.add_argument('--code-greenlight', type=Path, help='Recorded Gemini review JSON for V6.2 training')
+    parser.add_argument('--chain-sha256', help='Expected V6.2 chain identity SHA for workstation scoring')
     args=parser.parse_args()
+    v62=args.architecture=='v62'
+    if v62 and (args.det_only or (args.action=='train' and args.code_greenlight is None)):
+        parser.error('V6.2 starts DET directly and requires --code-greenlight for train')
     if args.det_only and args.action!='train':
         parser.error('--det-only requires train')
     if args.action=='check':
-        return check(args.device)
+        check(args.device,args.architecture)
+        if v62 and args.device=='cpu' and cfg.REPO!=cfg.CLUSTER_CODE:
+            from v6_snn_backbone.v62_check import run_cpu_check
+            result=run_cpu_check()
+            cfg.LOCAL_INBOX.mkdir(parents=True,exist_ok=True)
+            receipt=cfg.LOCAL_INBOX/'v6_v62_cpu.json'
+            receipt.write_text(json.dumps(result,indent=2,allow_nan=False)+'\n')
+            print('V6.2 real B2 / 100 active frames:',result['passed'],receipt)
+            if not result['passed']:
+                raise SystemExit(2)
+        return
     if args.action=='receive':
         os.execv(sys.executable,[sys.executable,'-m','vid_firstday.relay'])
     if args.action=='score':
-        from vid_firstday.score_final import score
+        from vid_firstday.score_final import score, sha, wait_and_score
+        if v62:
+            identity=cfg.LOCAL_INBOX/'v6_v62_chain_identity.json'
+            return wait_and_score(cfg.LOCAL_INBOX,cfg.RESULTS/'v62_vid_official.json',2,None,
+                                  args.chain_sha256 or sha(identity),30,architecture='v62')
         archives=list(cfg.LOCAL_INBOX.glob('v6_v61_video_*.tar.gz'))
         if len(archives)!=1:
             raise ValueError(f'Expected one V6.1 prediction archive in {cfg.LOCAL_INBOX}, found {len(archives)}')
@@ -77,6 +102,9 @@ def main():
         with build_opener(ProxyHandler({})).open(f'http://{cfg.RELAY_HOST}:{cfg.RELAY_PORT}/code',timeout=20) as response:
             archive=response.read()
         with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+            revision=source.pax_headers.get('comment','')
+            if len(revision)!=40 or any(c not in '0123456789abcdef' for c in revision):
+                raise ValueError('Synchronized source must have a Git archive revision')
             files={entry.name for entry in source if entry.isfile()}
             for name in files:
                 path=cfg.REPO/name
@@ -89,15 +117,19 @@ def main():
                 for obsolete in set(manifest.read_text().splitlines())-files:
                     (cfg.REPO/obsolete).unlink(missing_ok=True)
             manifest.write_text('\n'.join(sorted(files))+'\n')
-            print('Synchronized',len(files),'files, Git',source.pax_headers.get('comment'))
+            (cfg.REPO/'.deployed_revision').write_text(revision+'\n')
+            print('Synchronized',len(files),'files, Git',revision)
         return
     cfg.RUNS.mkdir(parents=True,exist_ok=True)
     os.environ['PYTHONPATH']=os.pathsep.join(map(str,(cfg.REPO,cfg.REPO/'vid_firstday',cfg.EVAL_DEPS)))
     os.environ['LD_LIBRARY_PATH']=str(cfg.CUDA_TOOLKIT/'lib64')+os.pathsep+os.environ.get('LD_LIBRARY_PATH','')
-    os.environ['VID_RUN']=str(cfg.GATE)
+    gate_root=cfg.V62_GATE if v62 else cfg.GATE
+    os.environ['VID_RUN']=str(gate_root)
+    if v62:
+        os.environ['V62_CODE_REVISION']=(cfg.REPO/'.deployed_revision').read_text().strip()
     with (cfg.RUNS/'run.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        gate=cfg.GATE/'v6_v61_gate.json'
+        gate=gate_root/f'v6_{args.architecture}_gate.json'
         passed=gate.exists() and json.loads(gate.read_text()).get('passed') is True
         if args.det_only:
             if not passed or not (cfg.TRAINING/'pretrain/COMPLETE.json').is_file():
@@ -106,6 +138,18 @@ def main():
             compile_graph()
         library_sha=hashlib.sha256(cfg.GRAPH_LIBRARY.read_bytes()).hexdigest()
         os.environ.update(V61_CONDITIONAL_LIBRARY=str(cfg.GRAPH_LIBRARY),V61_CONDITIONAL_SHA256=library_sha)
+        if v62:
+            if args.action=='train':
+                if not passed:
+                    raise RuntimeError('V6.2 requires a completed passing single-GPU gate')
+                cmd=['-m','vid_firstday.prod_chain','--architecture','v62',
+                     '--gate',str(gate),'--gate-sha256',hashlib.sha256(gate.read_bytes()).hexdigest(),
+                     '--run',str(cfg.V62_TRAINING),'--video-gpu',str(args.gpu),
+                     '--code-greenlight',str(args.code_greenlight.resolve())]
+            else:
+                cmd=['-m','vid_firstday.v62_gate','--gpu',str(args.gpu),'--graph-library',str(cfg.GRAPH_LIBRARY)]
+            subprocess.run([sys.executable,*cmd],check=True,cwd=cfg.REPO)
+            return
         if passed and args.action=='train':
             digest=hashlib.sha256(gate.read_bytes()).hexdigest()
             cmd=['-m','vid_firstday.prod_chain','--architecture','v61','--gate',str(gate),'--gate-sha256',digest,

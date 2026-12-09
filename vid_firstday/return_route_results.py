@@ -1,5 +1,7 @@
 """Return committed curves, progress and selected weights while one training chain runs."""
 import argparse
+import fcntl
+import os
 import hashlib
 import json
 import time
@@ -11,7 +13,7 @@ else:
     from device_job import put
 
 
-def send_results(root, identity, prefix=None):
+def send_results(root, identity, prefix=None, parent_pid=None):
     if hashlib.sha256((root/'chain_identity.json').read_bytes()).hexdigest()!=identity:
         raise ValueError('training chain identity changed')
     sent={}
@@ -58,6 +60,27 @@ def send_results(root, identity, prefix=None):
             if delivered:
                 sent[path]=stamp
         terminal=(root/'awaiting_official_score.json',root/'COMPLETE.json')
+        if prefix == 'v6_v62_' and terminal[0].is_file():
+            from .prod_chain import sha
+
+            receipt=json.loads(terminal[0].read_text())
+            archive=root/'video_predictions.tar.gz'
+            name=receipt['remote_filename']
+            if sent.get(archive) != receipt['archive_sha256']:
+                if sha(archive) != receipt['archive_sha256']:
+                    raise ValueError('Prediction archive differs from the transfer receipt')
+                if not put(archive,name):
+                    time.sleep(60)
+                    continue
+                sent[archive]=receipt['archive_sha256']
+            if not put(terminal[0],name+'.json'):
+                time.sleep(60)
+                continue
+        if parent_pid is not None and not any(path.is_file() for path in terminal):
+            try:
+                os.kill(parent_pid,0)
+            except ProcessLookupError:
+                return
         if any(path in sent for path in terminal) and all(
             sent.get(path)==path.stat().st_mtime_ns for path in files if path.is_file()
         ):
@@ -70,5 +93,9 @@ if __name__=='__main__':
     parser.add_argument('run',type=Path)
     parser.add_argument('identity')
     parser.add_argument('--prefix', help='Receipt prefix, including the trailing underscore')
+    parser.add_argument('--parent-pid', type=int, help='Stop after the producer exits and its final receipts are sent')
     args=parser.parse_args()
-    send_results(args.run.resolve(),args.identity,args.prefix)
+    root=args.run.resolve()
+    with (root/'return_results.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        send_results(root,args.identity,args.prefix,args.parent_pid)

@@ -58,23 +58,24 @@ class Augmentation:
     saturation: float = 1.0
 
 
-def augmentation_parameters(target, epoch):
+def augmentation_parameters(target, epoch, *, zoom=(0.8, 1.2), crop=(0.85, 1.0)):
     if epoch is None:
         raise ValueError("Training augmentation needs an explicit epoch")
     h, w = target["original_hw"]
     key = f"v3/{SEED}/{epoch}/{target['row_index']}/{target['id']}".encode()
     rng = random.Random(int.from_bytes(hashlib.sha256(key).digest(), "big"))
-    crop = (0, 0, w, h)
+    crop_bounds = (0, 0, w, h)
     if rng.random() < 0.5:
-        retained = rng.uniform(0.85, 1.0)
+        retained = rng.uniform(*crop)
         cw, ch = max(1, round(w * retained)), max(1, round(h * retained))
         x, y = rng.randrange(w - cw + 1), rng.randrange(h - ch + 1)
-        crop = (x, y, x + cw, y + ch)
-    zoom = rng.uniform(0.8, 1.2)
+        crop_bounds = (x, y, x + cw, y + ch)
+    zoom_factor = rng.uniform(*zoom)
     flip = rng.random() < 0.5
     if target.get("requested_flip") is not None:
         flip = bool(target["requested_flip"])
-    return Augmentation(crop, zoom, flip, *(rng.uniform(0.8, 1.2) for _ in range(3)))
+    color = (rng.uniform(0.8, 1.2) for _ in range(3))
+    return Augmentation(crop_bounds, zoom_factor, flip, *color)
 
 
 @dataclass(frozen=True)
@@ -247,13 +248,14 @@ def transform_target(target, geometry):
     }
 
 
-def make_batch(rows, visible_hw, device, epoch=None, augment=False):
+def make_batch(rows, visible_hw, device, epoch=None, augment=False, *, augmentation=None):
     images, targets, geometries = [], [], []
+    augmentation = augmentation or {}
     for rgb, target in rows:
         shape = target["original_hw"]
         geometry = (
             geometry_from_parameters(
-                shape, visible_hw, augmentation_parameters(target, epoch)
+                shape, visible_hw, augmentation_parameters(target, epoch, **augmentation)
             )
             if augment
             else eval_geometry(shape, visible_hw)
