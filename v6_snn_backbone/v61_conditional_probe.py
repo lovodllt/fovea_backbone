@@ -13,7 +13,6 @@ def record(fn):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--library',required=True,type=Path)
-    p.add_argument('--switch',action='store_true')
     p.add_argument('--output',required=True,type=Path);p.add_argument('--device',default='cuda:0');a=p.parse_args()
     if not torch.cuda.is_available():raise RuntimeError('CUDA is unavailable')
     dev=torch.device(a.device);torch.cuda.set_device(dev)
@@ -32,7 +31,7 @@ def main():
         output.zero_();tag.fill_(-1);torch.cuda.synchronize(dev)
         cases=[]
         with FrameGraph(a.library,route,children,count,(0,1,4),
-                        keepalive=(source,output,tag,*increments,*tags),trace_selector=True,use_switch=a.switch) as graph:
+                        keepalive=(source,output,tag,*increments,*tags),trace_selector=True) as graph:
             for n,increment,expected_tag in ((0,1,0),(1,10,1),(3,100,2),(0,1,0),(4,100,2),
                                              (2,100,2),(5,0,-1),(1,10,1)):
                 before=int(output.item())

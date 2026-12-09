@@ -40,7 +40,7 @@ def measure(out):
         raise ValueError("V6.2 gate requires one exclusive RTX 5090")
     sources = v62_sources()
     previous.stage(out, "routing", lambda path: previous.invoke(
-        probe, ["v62_routing", "--switch", "--library", str(v61_library()), "--output", str(path)]))
+        probe, ["v62_routing", "--library", str(v61_library()), "--output", str(path)]))
 
     def factory(dtype=torch.float32):
         torch.manual_seed(215)
