@@ -5,7 +5,7 @@ from torch.nn import functional as F
 from .v62_model import Model as E48, TILES
 
 CHECKPOINT_SHA = "010a947eb744e569a53a339ce54b3527c5350ba72da3fc1ed88056cd07ad9cd7"
-THETA_BG = 0.22
+THETA_BG = 0.26
 
 
 def tile_foreground(preds, h, w):
