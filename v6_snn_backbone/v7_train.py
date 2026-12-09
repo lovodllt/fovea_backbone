@@ -32,7 +32,8 @@ PARENT_PREDICTIONS_SHA = '28dcf5aae04f22e46b5200fe1b2fd73aa631ae5a9ba86e45106eb9
 PARENT_EPOCH = 1
 PARENT_UPDATES = 200
 PARENT_PROBE_MIN_UPDATE = 300
-HANDOFF_SOURCES = {'v6_snn_backbone/v7_train.py', 'vid_firstday/v7_chain.py'}
+HANDOFF_SOURCES = {'v6_snn_backbone/v7_train.py', 'vid_firstday/v7_chain.py',
+                   'vid_firstday/prod_chain.py'}
 
 
 def read_json(path):
@@ -118,6 +119,47 @@ def load_parent(parent, identity, optimizer):
     lineage = lineage_contract() | {'parent_best_checkpoint_sha256': weight_sha}
     check_lineage(lineage, identity)
     return saved, best, lineage
+
+
+def load_child_resume(checkpoint, identity, optimizer, parent=None):
+    """Bind a resume to its actual parent archive and the committed epoch boundary."""
+    saved = torch.load(checkpoint, map_location='cpu', weights_only=True)
+    stored_lineage = saved['identity'].get('lineage')
+    lineage = {}
+    if parent is not None:
+        parent_saved, _, verified = load_parent(parent, identity, optimizer)
+        if stored_lineage != verified or saved.get('lineage') != verified:
+            raise ValueError('Child resume does not belong to the verified E1 parent')
+        lineage = {'lineage': verified}
+    elif 'lineage' in saved['identity'] or 'lineage' in saved:
+        raise ValueError('A migrated child resume requires the original --parent-run archive')
+    if saved['identity'] != identity | lineage:
+        raise ValueError('Resume identity differs')
+
+    epoch, updates = saved['epoch'], saved['updates']
+    per_epoch = 2 * math.ceil((identity['samples'] // 2) / identity['effective_batch'])
+    if (type(epoch) is not int or not PARENT_EPOCH <= epoch <= identity['epochs']
+            or type(updates) is not int or updates != epoch * per_epoch):
+        raise ValueError('Resume does not point to a committed epoch/update boundary')
+    steps = [int(item['step']) for item in saved['optimizer']['state'].values()]
+    if not steps or min(steps) < 1 or max(steps) != updates:
+        raise ValueError('Resume AdamW steps differ from the recorded update')
+
+    if parent is not None and epoch == PARENT_EPOCH:
+        from stage1b.fast.runner import state_sha
+
+        for key in ('model', 'ema'):
+            if state_sha(saved[key]) != state_sha(parent_saved[key]):
+                raise ValueError(f'Migrated E1 {key} differs from its parent')
+        actual, expected = saved['optimizer'], parent_saved['optimizer']
+        if (actual['param_groups'] != expected['param_groups']
+                or actual['state'].keys() != expected['state'].keys()
+                or any(row.keys() != actual['state'][key].keys()
+                       or any(not torch.equal(value, actual['state'][key][name])
+                              for name, value in row.items())
+                       for key, row in expected['state'].items())):
+            raise ValueError('Migrated E1 AdamW state differs from its parent')
+    return saved, lineage
 
 
 def load_initial(model, initial):
@@ -344,17 +386,10 @@ def train(args, rank, device):
     saved = None
     parent_best = None
     if args.resume:
-        saved = torch.load(checkpoint, map_location='cpu', weights_only=True)
-        if 'lineage' in saved['identity']:
-            lineage = saved['identity']['lineage']
-            check_lineage(lineage, identity)
-            identity['lineage'] = lineage
-            if saved.get('lineage') != lineage or saved['epoch'] < PARENT_EPOCH:
-                raise ValueError('Child resume lineage differs')
-        if saved['identity'] != identity:
-            raise ValueError('Resume identity differs')
+        saved, verified = load_child_resume(checkpoint, identity, optimizer, args.parent_run)
+        identity.update(verified)
     elif checkpoint.exists():
-        raise ValueError('Use --resume for an existing child run')
+        raise ValueError('Use --resume for an existing run')
     elif args.parent_run:
         saved, parent_best, identity['lineage'] = load_parent(args.parent_run, identity, optimizer)
     lineage = {'lineage': identity['lineage']} if 'lineage' in identity else {}
@@ -449,9 +484,8 @@ def main():
     parser.add_argument('--code-revision')
     parser.add_argument('--probe-seconds', type=float, default=cfg.PROBE_SECONDS)
     parser.add_argument('--cpu-hw', type=int, nargs=2, default=cfg.DET_HW)
-    resume = parser.add_mutually_exclusive_group()
-    resume.add_argument('--resume', action='store_true')
-    resume.add_argument('--parent-run', type=Path, help='Import the locked E1 B4 chain once')
+    parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--parent-run', type=Path, help='Verify and import the locked E1 B4 chain')
     args = parser.parse_args()
     if args.resume and args.mode != 'train':
         parser.error('--resume requires --mode train')

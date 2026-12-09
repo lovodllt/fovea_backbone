@@ -37,7 +37,7 @@ def atomic(path, data):
     tmp.write_text(json.dumps(data,indent=2,allow_nan=False)+'\n'); os.replace(tmp,path)
 
 
-def admit(indices, exclusive, lockroot, *, det_training=False, required_bytes=None):
+def admit(indices, exclusive, lockroot, *, det_training=False, required_bytes=None, cap_limits=None):
     lockroot.mkdir(parents=True,exist_ok=True)
     while True:
         rows=[]
@@ -50,6 +50,8 @@ def admit(indices, exclusive, lockroot, *, det_training=False, required_bytes=No
         windows=[[r[str(i)] for r in rows] for i in indices]
         if any(len({r['uuid'] for r in w}) != 1 or not admission(w) for w in windows): continue
         if exclusive and any(any(r['used']>128 or r['util']>5 for r in w) for w in windows): continue
+        if cap_limits is not None and set(cap_limits) != {w[0]["uuid"] for w in windows}:
+            raise ValueError("GPU UUIDs differ from parent admission")
         locks=[]
         try:
             for w in sorted(windows,key=lambda w:w[0]['uuid']):
@@ -62,6 +64,8 @@ def admit(indices, exclusive, lockroot, *, det_training=False, required_bytes=No
                 if det_training:
                     free=min(cur['free'], *(r['free'] for r in w))
                     cap=min(.97,(free-DET_FREE_MARGIN_MIB)/cur['total'])
+                    if cap_limits is not None:
+                        cap = min(cap, cap_limits[a['uuid']])
                     if required_bytes and cap*cur['total']*(1<<20)<required_bytes.get(cur['index'],0):
                         raise RuntimeError('current free memory is below the DET probe peak')
                 else:
@@ -75,10 +79,10 @@ def admit(indices, exclusive, lockroot, *, det_training=False, required_bytes=No
             time.sleep(5)
 
 
-def run_job(name,cmd,indices,exclusive,root,env,*,required_bytes=None):
+def run_job(name,cmd,indices,exclusive,root,env,*,required_bytes=None,cap_limits=None):
     is_det=name in ('finetune_probe','finetune')
     windows,caps,locks=admit(indices,exclusive,root/'gpu_locks',det_training=is_det,
-                           required_bytes=required_bytes)
+                           required_bytes=required_bytes,cap_limits=cap_limits)
     job=root/'jobs'/name; job.mkdir(parents=True,exist_ok=True)
     uuids=[w[0]['uuid'] for w in windows]
     e=dict(os.environ,**env,CUDA_VISIBLE_DEVICES=','.join(uuids),PROD_MEMORY_FRACTIONS=','.join(map(str,caps)),

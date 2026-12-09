@@ -44,6 +44,7 @@ def main():
                     gate_sha256=sha(gate_file), code_greenlight_sha256=sha(args.code_greenlight),
                     reviewer_model=reviewer[0], reviewer_session=reviewer[1],
                     v7_graph_library_sha256=library, arguments={'architecture':'v7','gpu':args.gpu})
+    cap_limits = expected_lineage = None
     parent = args.parent_run
     if parent:
         parent = parent.resolve(strict=True)
@@ -52,8 +53,14 @@ def main():
         if (parent == root.resolve() or parent_chain != 'c1e45b56c9395a0e75f3f1cb97d7547dd36b175d79c4c209286f2a63cc9c8129'
             or parent_checkpoint != '957216cd02371548e4f92ea0c82e1da74d537e1b9af20212dda6c0fc7a280051'):
             raise ValueError('Wrong parent chain or E1 optimizer checkpoint')
+        from v6_snn_backbone.v7_train import lineage_contract
+        expected_lineage = lineage_contract() | {'parent_best_checkpoint_sha256':sha(parent/'finetune/best_ema.pt')}
+        admission = read(parent/'jobs/finetune/admission.json')
+        cap_limits = dict(zip(admission['uuids'],admission['caps'],strict=True))
+        if len(cap_limits) != cfg.GPU_COUNT or not all(0 < cap <= .97 for cap in cap_limits.values()):
+            raise ValueError('Invalid physical GPU limits in parent admission')
         identity['recovery'] = dict(parent_chain_sha256=parent_chain,parent_checkpoint_sha256=parent_checkpoint,
-                                    committed_updates=200,old_rank_microbatch=4,new_rank_microbatch=2,effective_batch=16)
+                                    cap_limits=cap_limits,committed_updates=200,old_rank_microbatch=4,new_rank_microbatch=2,effective_batch=16)
     chain = root / 'chain_identity.json'
     if chain.exists() and read(chain) != identity:
         raise ValueError('Existing V7 chain belongs to a different deployment')
@@ -75,8 +82,14 @@ def main():
             if not (out / 'probe.json').exists():
                 probe_cmd = ddp+['--mode','probe','--out',str(out),'--microbatch',str(micro)]
                 if parent: probe_cmd += ['--parent-run',str(parent)]
-                run_job('finetune_probe',probe_cmd,ranks,False,trial,env)
+                run_job('finetune_probe',probe_cmd,ranks,False,trial,env,cap_limits=cap_limits)
             probe = check_probe(out / 'probe.json')
+            if (probe['physical_batch'] != micro or probe['effective_batch'] != 16
+                    or probe['identity']['code_revision'] != revision or probe['identity']['v7_sources'] != sources):
+                raise ValueError('Probe configuration does not match the active deployment')
+            if parent and (probe.get('lineage') != expected_lineage or probe['identity'].get('lineage') != expected_lineage
+                           or probe['start_update'] != 200 or probe['updates'] < 300):
+                raise ValueError('Probe has not crossed the failed parent group from E1')
             atomic(root / 'finetune_probe/probe.json',probe)
             break
         except RuntimeError:
@@ -85,14 +98,18 @@ def main():
     if not (fin / 'COMPLETE.json').exists():
         cmd = ddp+['--mode','train','--out',str(fin),'--microbatch',str(micro)]
         if (fin/'resume.pt').exists(): cmd.append('--resume')
-        elif parent: cmd += ['--parent-run',str(parent)]
+        if parent: cmd += ['--parent-run',str(parent)]
         peak = probe['rank_peak_reserved_bytes']
-        run_job('finetune', cmd, ranks, False, root, env, required_bytes=dict(zip(ranks,peak,strict=True)))
+        run_job('finetune', cmd, ranks, False, root, env, required_bytes=dict(zip(ranks,peak,strict=True)),cap_limits=cap_limits)
     done, best = read(fin/'COMPLETE.json'), read(fin/'best_ema.json')
     ck = fin / 'best_ema.pt'
     if (done['epoch'] != cfg.V7_EPOCHS or done['best'] != best or sha(ck) != best['checkpoint_sha256']
         or done['identity']['v7_sources'] != sources or done['identity']['initial_sha256'] != cfg.V7_INIT_SHA):
         raise ValueError('Temporal training completion and locked best EMA disagree')
+    if parent and (done.get('lineage') != expected_lineage or done['identity'].get('lineage') != expected_lineage
+                   or best.get('lineage') != expected_lineage or done['identity']['code_revision'] != revision
+                   or done['identity']['rank_microbatch'] != 2 or done['identity']['effective_batch'] != 16):
+        raise ValueError('Temporal completion or selected EMA is missing the recovery lineage')
     vid = root / 'video'
     if not vid.exists():
         cmd = [sys.executable,'-m','v6_snn_backbone.prod_video','--architecture','v7','--vid-root',str(cfg.VID_VAL),
