@@ -60,7 +60,7 @@ def send_results(root, identity, prefix=None, parent_pid=None):
             if delivered:
                 sent[path]=stamp
         terminal=(root/'awaiting_official_score.json',root/'COMPLETE.json')
-        if prefix == 'v6_v62_' and terminal[0].is_file():
+        if prefix in ('v6_v62_', 'v6_v7_') and terminal[0].is_file():
             from .prod_chain import sha
 
             receipt=json.loads(terminal[0].read_text())

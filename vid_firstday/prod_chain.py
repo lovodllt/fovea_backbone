@@ -123,6 +123,33 @@ def check_probe(path):
     return p
 
 
+def package_video(root, vid, fin, best, architecture):
+    members=[]
+    for mode in ('dense','event'):
+        paths=sorted((vid/mode).glob('*.txt'))
+        if len(paths)!=7: raise ValueError(f'{mode} requires seven prediction files')
+        members += [(path, f'{mode}/{path.name}') for path in paths]
+    members += [(vid/'status.json','status.json'),(fin/'best_ema.json','best_ema.json'),
+                (root/'jobs/video/exclusive.json','exclusive.json'),(root/'chain_identity.json','chain_identity.json'),
+                (vid/'dense.timing.jsonl','dense.timing.jsonl'),(vid/'event.timing.jsonl','event.timing.jsonl')]
+    manifest={'status':'awaiting_official_score','score_protocol':'author VisDrone VID b5712fb','architecture':architecture,'expansion':None,
+              'checkpoint_sha256':best['checkpoint_sha256'],'state_sha256':best['state_sha256'],
+              'members':{name:{'sha256':sha(path),'bytes':path.stat().st_size} for path,name in members}}
+    mp=root/'video_transfer_manifest.json';atomic(mp,manifest)
+    archive=root/'video_predictions.tar.gz';tmp=archive.with_suffix('.gz.tmp')
+    with tarfile.open(tmp,'w:gz') as tar:
+        for path,name in members:tar.add(path,arcname=name,recursive=False)
+        tar.add(mp,arcname='transfer_manifest.json',recursive=False)
+    os.replace(tmp,archive)
+    if archive.stat().st_size>300_000_000: raise ValueError('video transfer exceeds the receiver byte limit')
+    archive_sha=sha(archive); label=architecture
+    remote=f'v6_{label}_video_{archive_sha[:16]}.tar.gz'
+    receipt={'status':'awaiting_official_score','archive_sha256':archive_sha,'archive_bytes':archive.stat().st_size,
+             'remote_filename':remote,'members':manifest['members']}
+    atomic(root/'awaiting_official_score.json',receipt)
+    return archive, remote
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('gate','gate-sha256','run'):
@@ -299,29 +326,7 @@ def main():
             from .device_job import put
         else:
             from device_job import put
-        members=[]
-        for mode in ('dense','event'):
-            paths=sorted((vid/mode).glob('*.txt'))
-            if len(paths)!=7: raise ValueError(f'{mode} requires seven prediction files')
-            members += [(path, f'{mode}/{path.name}') for path in paths]
-        members += [(vid/'status.json','status.json'),(fin/'best_ema.json','best_ema.json'),
-                    (root/'jobs/video/exclusive.json','exclusive.json'),(root/'chain_identity.json','chain_identity.json'),
-                    (vid/'dense.timing.jsonl','dense.timing.jsonl'),(vid/'event.timing.jsonl','event.timing.jsonl')]
-        manifest={'status':'awaiting_official_score','score_protocol':'author VisDrone VID b5712fb','architecture':a.architecture,'expansion':None,
-                  'checkpoint_sha256':best['checkpoint_sha256'],'state_sha256':best['state_sha256'],
-                  'members':{name:{'sha256':sha(path),'bytes':path.stat().st_size} for path,name in members}}
-        mp=root/'video_transfer_manifest.json';atomic(mp,manifest)
-        archive=root/'video_predictions.tar.gz';tmp=archive.with_suffix('.gz.tmp')
-        with tarfile.open(tmp,'w:gz') as tar:
-            for path,name in members:tar.add(path,arcname=name,recursive=False)
-            tar.add(mp,arcname='transfer_manifest.json',recursive=False)
-        os.replace(tmp,archive)
-        if archive.stat().st_size>300_000_000: raise ValueError('video transfer exceeds the receiver byte limit')
-        archive_sha=sha(archive); label=a.architecture
-        remote=f'v6_{label}_video_{archive_sha[:16]}.tar.gz'
-        receipt={'status':'awaiting_official_score','archive_sha256':archive_sha,'archive_bytes':archive.stat().st_size,
-                 'remote_filename':remote,'members':manifest['members']}
-        atomic(root/'awaiting_official_score.json',receipt)
+        archive,remote = package_video(root,vid,fin,best,a.architecture)
         if not v62:
             put(archive,remote)
             put(root/'awaiting_official_score.json',remote+'.json')

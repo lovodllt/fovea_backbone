@@ -63,11 +63,31 @@ def main():
     parser.add_argument('--gpu',type=int,default=0)
     parser.add_argument('--device',choices=('cpu','cuda'),default='cpu')
     parser.add_argument('--det-only',action='store_true',help='Require a completed COCO chain before fine-tuning')
-    parser.add_argument('--architecture', choices=('v61','v62'), default='v61')
+    parser.add_argument('--architecture', choices=('v61','v62','v7'), default='v61')
     parser.add_argument('--code-greenlight', type=Path, help='Recorded Gemini review JSON for V6.2 training')
     parser.add_argument('--chain-sha256', help='Expected V6.2 chain identity SHA for workstation scoring')
     args=parser.parse_args()
     v62=args.architecture=='v62'
+    v7 = args.architecture == 'v7'
+    if v7 and (args.det_only or (args.action == 'train' and args.code_greenlight is None)):
+        parser.error('V7 temporal training requires its code greenlight')
+    if v7 and args.action == 'check':
+        from v6_snn_backbone.v7_train import gradient_check
+        from v6_snn_backbone.v62_check import stability
+        from v6_snn_backbone.v7_model import Model
+        from v6_snn_backbone.v7_train import load_initial
+        from zipfile import ZipFile
+        import torch
+        torch.set_num_threads(4)
+        m = Model().eval()
+        load_initial(m, cfg.V7_INIT)
+        gradients = gradient_check(cfg.V7_INIT,cfg.VID_TRAIN_ZIP,cfg.LOCAL_INBOX/'v6_v7_cpu_b2.json',(384,640))
+        with ZipFile(cfg.VID_VAL_ZIP) as z, torch.inference_mode():
+            stable = stability(m,z,(288,512),'cpu')
+        result = dict(gradients=gradients,stability=stable,passed=gradients['passed'] and stable['passed'])
+        (cfg.LOCAL_INBOX/'v6_v7_cpu.json').write_text(json.dumps(result,indent=2))
+        if not result['passed']: raise RuntimeError('V7 CPU check failed')
+        return
     if v62 and (args.det_only or (args.action=='train' and args.code_greenlight is None)):
         parser.error('V6.2 starts DET directly and requires --code-greenlight for train')
     if args.det_only and args.action!='train':
@@ -88,10 +108,10 @@ def main():
         os.execv(sys.executable,[sys.executable,'-m','vid_firstday.relay'])
     if args.action=='score':
         from vid_firstday.score_final import score, sha, wait_and_score
-        if v62:
-            identity=cfg.LOCAL_INBOX/'v6_v62_chain_identity.json'
-            return wait_and_score(cfg.LOCAL_INBOX,cfg.RESULTS/'v62_vid_official.json',2,None,
-                                  args.chain_sha256 or sha(identity),30,architecture='v62')
+        if v62 or v7:
+            identity=cfg.LOCAL_INBOX/f'v6_{args.architecture}_chain_identity.json'
+            return wait_and_score(cfg.LOCAL_INBOX,cfg.RESULTS/f'{args.architecture}_vid_official.json',2,None,
+                                  args.chain_sha256 or sha(identity),30,architecture=args.architecture)
         archives=list(cfg.LOCAL_INBOX.glob('v6_v61_video_*.tar.gz'))
         if len(archives)!=1:
             raise ValueError(f'Expected one V6.1 prediction archive in {cfg.LOCAL_INBOX}, found {len(archives)}')
@@ -123,7 +143,7 @@ def main():
     cfg.RUNS.mkdir(parents=True,exist_ok=True)
     os.environ['PYTHONPATH']=os.pathsep.join(map(str,(cfg.REPO,cfg.REPO/'vid_firstday',cfg.EVAL_DEPS)))
     os.environ['LD_LIBRARY_PATH']=str(cfg.CUDA_TOOLKIT/'lib64')+os.pathsep+os.environ.get('LD_LIBRARY_PATH','')
-    gate_root=cfg.V62_GATE if v62 else cfg.GATE
+    gate_root=cfg.V7_GATE if v7 else cfg.V62_GATE if v62 else cfg.GATE
     os.environ['VID_RUN']=str(gate_root)
     if v62:
         os.environ['V62_CODE_REVISION']=(cfg.REPO/'.deployed_revision').read_text().strip()
@@ -138,6 +158,12 @@ def main():
             compile_graph()
         library_sha=hashlib.sha256(cfg.GRAPH_LIBRARY.read_bytes()).hexdigest()
         os.environ.update(V61_CONDITIONAL_LIBRARY=str(cfg.GRAPH_LIBRARY),V61_CONDITIONAL_SHA256=library_sha)
+        if v7:
+            cmd = (['-m','vid_firstday.v7_gate','--gpu',str(args.gpu),'--graph-library',str(cfg.GRAPH_LIBRARY)]
+                   if args.action == 'gate' else ['-m','vid_firstday.v7_chain','--gpu',str(args.gpu),
+                                                    '--code-greenlight',str(args.code_greenlight.resolve())])
+            subprocess.run([sys.executable,*cmd],check=True,cwd=cfg.REPO)
+            return
         if v62:
             if args.action=='train':
                 if not passed:

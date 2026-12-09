@@ -12,8 +12,8 @@ SHARED_SOURCES = (
 )
 
 
-def architecture_args(parser):
-    parser.add_argument("--architecture", choices=("v61", "v62"), default="v61")
+def architecture_args(parser, choices=("v61", "v62")):
+    parser.add_argument("--architecture", choices=choices, default="v61")
 
 
 
@@ -85,3 +85,11 @@ def capture_v61_frame(model, image, state, rect, capacities):
     from .v61_conditional import capture_frame
 
     return capture_frame(model, image, state, rect, capacities, library=v61_library())
+
+def v7_sources():
+    from project_config import REPO
+    additional = ("v6_snn_backbone/v7_model.py", "v6_snn_backbone/v62_frontend.py",
+                  "v6_snn_backbone/v7_data.py", "v6_snn_backbone/v7_train.py",
+                  "vid_firstday/v7_gate.py", "vid_firstday/v7_reference.py",
+                  "vid_firstday/v7_chain.py")
+    return {**v62_sources(), **{name: file_sha256(REPO / name) for name in additional}}

@@ -1,0 +1,90 @@
+"""Run the admitted four-rank VID/DET V7 schedule and evaluate its selected EMA."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import project_config as cfg
+from v6_snn_backbone.modern_checkpoint import v7_sources, v61_library
+from .prod_chain import atomic, check_probe, package_video, run_job, sha
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--gpu', required=True, type=int, choices=range(cfg.GPU_COUNT))
+    p.add_argument('--code-greenlight', required=True, type=Path)
+    args = p.parse_args()
+    root = cfg.V7_TRAINING
+    revision = (cfg.REPO / '.deployed_revision').read_text().strip()
+    gate_file = cfg.V7_GATE / 'gate.json'
+    gate = read(gate_file)
+    review = read(args.code_greenlight)
+    sources = v7_sources()
+    library = sha(v61_library())
+    if not (gate['passed'] is True and gate['code_revision'] == review['code_revision'] == revision
+            and gate['init_sha256'] == cfg.V7_INIT_SHA == sha(cfg.V7_INIT)
+            and gate['graph_library_sha256'] == library and gate['v7_sources'] == sources
+            and review['verdict'] == 'green' and review['gemini_session'] == cfg.V62_GEMINI_SESSION):
+        raise ValueError('V7 requires matching numerical gate, initialization and Gemini review')
+    identity = dict(code_revision=revision, init_sha256=cfg.V7_INIT_SHA, v7_sources=sources,
+                    gate_sha256=sha(gate_file), code_greenlight_sha256=sha(args.code_greenlight),
+                    v7_graph_library_sha256=library, arguments={'architecture':'v7','gpu':args.gpu})
+    chain = root / 'chain_identity.json'
+    if chain.exists() and read(chain) != identity:
+        raise ValueError('Existing V7 chain belongs to a different deployment')
+    if not chain.exists():
+        atomic(chain, identity)
+    with (root / 'return_results.log').open('ab') as log:
+        subprocess.Popen([sys.executable,'-m','vid_firstday.return_route_results',str(root),
+                          sha(chain),'--prefix','v6_v7_','--parent-pid',str(os.getpid())],
+                         stdout=log,stderr=log,start_new_session=True)
+    ranks = list(range(cfg.GPU_COUNT))
+    ddp = [sys.executable,'-m','torch.distributed.run','--standalone',f'--nproc_per_node={len(ranks)}',
+           '-m','v6_snn_backbone.v7_train']
+    env = {'CUBLAS_WORKSPACE_CONFIG':':4096:8','V7_CODE_REVISION':revision}
+    for micro in (4, 2, 1):
+        trial = root / f'probe_b{micro}'
+        out = trial / 'finetune_probe'
+        log = trial / 'jobs/finetune_probe/stdout.log'
+        try:
+            if not (out / 'probe.json').exists():
+                run_job('finetune_probe',ddp+['--mode','probe','--out',str(out),'--microbatch',str(micro)],
+                        ranks,False,trial,env)
+            probe = check_probe(out / 'probe.json')
+            atomic(root / 'finetune_probe/probe.json',probe)
+            break
+        except RuntimeError:
+            if micro == 1 or not log.exists() or 'out of memory' not in log.read_text().lower(): raise
+    fin = root / 'finetune'
+    if not (fin / 'COMPLETE.json').exists():
+        cmd = ddp+['--mode','train','--out',str(fin),'--microbatch',str(micro)]
+        if (fin/'resume.pt').exists(): cmd.append('--resume')
+        peak = probe['rank_peak_reserved_bytes']
+        run_job('finetune', cmd, ranks, False, root, env, required_bytes=dict(zip(ranks,peak,strict=True)))
+    done, best = read(fin/'COMPLETE.json'), read(fin/'best_ema.json')
+    ck = fin / 'best_ema.pt'
+    if (done['epoch'] != cfg.V7_EPOCHS or done['best'] != best or sha(ck) != best['checkpoint_sha256']
+        or done['identity']['v7_sources'] != sources or done['identity']['initial_sha256'] != cfg.V7_INIT_SHA):
+        raise ValueError('Temporal training completion and locked best EMA disagree')
+    vid = root / 'video'
+    if not vid.exists():
+        cmd = [sys.executable,'-m','v6_snn_backbone.prod_video','--architecture','v7','--vid-root',str(cfg.VID_VAL),
+               '--checkpoint',str(ck),'--checkpoint-meta',str(fin/'best_ema.json'),
+               '--checkpoint-sha256',sha(ck),'--state-sha256',best['state_sha256'],'--output',str(vid),'--inference-only']
+        run_job('video',cmd,[args.gpu],True,root,env)
+    status = read(vid/'status.json')
+    if (status['status'] != 'inference_complete' or status['architecture'] != 'v7'
+        or status['checkpoint_sha256'] != sha(ck) or not read(root/'jobs/video/exclusive.json')['passed']):
+        raise ValueError('Incomplete V7 dual-mode exclusive evaluation')
+    if not (root/'awaiting_official_score.json').exists():
+        package_video(root,vid,fin,best,'v7')
+
+
+if __name__ == '__main__':
+    main()

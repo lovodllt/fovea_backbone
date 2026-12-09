@@ -171,7 +171,7 @@ def main(argv=None, *, frozen=None):
     parser.add_argument('--full-high-checkpoint',type=Path,default=FULL_HIGH_DEFAULT)
     parser.add_argument('--full-high-official-weights',type=Path,default=FULL_HIGH_OFFICIAL_DEFAULT)
     phase=parser.add_mutually_exclusive_group()
-    architecture_args(parser)
+    architecture_args(parser, choices=("v61", "v62", "v7"))
     phase.add_argument('--inference-only',action='store_true')
     phase.add_argument('--score-only',action='store_true')
     args=parser.parse_args(argv)
@@ -179,7 +179,7 @@ def main(argv=None, *, frozen=None):
     annotations=args.vid_root/'annotations'
     if {p.stem for p in annotations.glob('*.txt')} != {n for n,_ in sequences}:
         raise ValueError('VID annotations must match the seven sequence names')
-    v62=args.architecture=='v62'
+    v62=args.architecture in ('v62', 'v7')
     if v62 and not args.inference_only:
         parser.error('V6.2 official scoring runs on the workstation')
     if args.score_only:
@@ -209,12 +209,18 @@ def main(argv=None, *, frozen=None):
     torch.set_num_threads(1)
     source_key=f'{args.architecture}_sources'
     sources=v62_sources() if v62 else v61_sources()
+    if args.architecture == 'v7':
+        from .modern_checkpoint import v7_sources
+        sources = v7_sources()
     if frozen is None and ck['identity'][source_key] != sources:
         raise ValueError(f'{args.architecture} detector source mismatch')
     from .v61_model import enable_deployment
     theta = THETA
     if v62:
         from .v62_model import Model, topk_static as detector_topk
+        if args.architecture == 'v7':
+            from .v7_model import Model, THETA_BG
+            theta = THETA_BG
         if frozen is not None:
             from .v62_frontend import Model, THETA_BG
             frozen(args, ck)
@@ -271,6 +277,9 @@ def main(argv=None, *, frozen=None):
     if frozen is not None:
         meta.update(frozen.identity, fixed_threshold_not_tuned_on_vid=False,
                     theta_source="fixed across videos; selected on seven 64-frame VID gate windows")
+    if args.architecture == 'v7':
+        meta.update(training_data="VisDrone VID-train clips and DET-train replay",
+                    fixed_threshold_not_tuned_on_vid=False, theta_source="inherited frozen frontend threshold")
     def save():
         meta['summary']=summarize(rows)
         tmp=args.output/'status.json.tmp'

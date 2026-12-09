@@ -87,7 +87,7 @@ def score(archive, output, workers, expansion=None, chain_sha256=None, architect
             raise ValueError("Prediction archive architecture differs from the requested release")
         if version == "v62" and chain_sha256 is None:
             raise ValueError("V6.2 scoring requires the expected chain identity SHA-256")
-        if version in ("v61", "v62"):
+        if version in ("v61", "v62", "v7"):
             source_key = f"{version}_sources"
             library_key = f"{version}_graph_library_sha256"
             gate = json.loads((work / "chain_identity.json").read_text())
@@ -105,6 +105,13 @@ def score(archive, output, workers, expansion=None, chain_sha256=None, architect
                 raise ValueError(
                     f"{version} prediction sources do not match its own deployment and training chain"
                 )
+        if version == "v7":
+            from project_config import V7_INIT_SHA, V7_EPOCHS
+            if (chain_sha256 is None or gate["init_sha256"] != V7_INIT_SHA
+                or ident["initial_sha256"] != V7_INIT_SHA or ident["epochs"] != V7_EPOCHS
+                or not 1 <= best["epoch"] <= V7_EPOCHS or status["checkpoint_epoch"] != best["epoch"]
+                or status["batch"] != 1 or "5090" not in status["gpu"]):
+                raise ValueError("V7 scoring requires the locked temporal training chain")
         frozen = version == "v62_frozen_frontend"
         if frozen:
             gate = json.loads((work / "chain_identity.json").read_text())
@@ -237,6 +244,7 @@ def score(archive, output, workers, expansion=None, chain_sha256=None, architect
             **({"v62_graph_library_sha256": status["v62_graph_library_sha256"],
                 "code_revision": gate["code_revision"]} if version=="v62" else {}),
             **(gate if frozen else {}),
+            **({"code_revision": gate["code_revision"], "training_data": status["training_data"]} if version=="v7" else {}),
             "validation_source": audit["provenance"],
             "validation_revision": audit["revision"],
             "first_jpeg_sha256": frames,
@@ -303,7 +311,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, nargs="?")
     parser.add_argument("--wait-chain-sha256")
-    parser.add_argument("--architecture", choices=("v61", "v62", "modern", "v62_frozen_frontend"))
+    parser.add_argument("--architecture", choices=("v61", "v62", "modern", "v62_frozen_frontend", "v7"))
     parser.add_argument("--inbox", type=Path, default=LOCAL_INBOX)
     parser.add_argument("--poll-seconds", type=int, default=30)
     parser.add_argument("--output", required=True, type=Path)

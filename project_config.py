@@ -64,3 +64,15 @@ V62_ZOOM = (.5, 1.5)
 V62_CROP = (.7, 1.)
 V62_CONF_MIN = .10
 V62_GEMINI_SESSION = '139f8150-3643-4790-b7b5-921c3f43bca6'
+
+VID_TRAIN = VID_VAL.parent / 'VisDrone2019-VID-train'
+VID_TRAIN_ZIP = LOCAL_DATASETS / 'VisDrone2019-VID-train.zip'
+V7_INIT = (V62_TRAINING / 'finetune/best_ema.pt' if REPO == CLUSTER_CODE
+           else LOCAL_INBOX / 'v6_v62_finetune_best_ema.pt')
+V7_INIT_SHA = '010a947eb744e569a53a339ce54b3527c5350ba72da3fc1ed88056cd07ad9cd7'
+V7_GATE = RUNS / 'v7_gate'
+V7_TRAINING = RUNS / 'v7_train'
+V7_EPOCHS = 10
+V7_SAMPLES = 3200
+V7_BACKBONE_LR = 5e-5
+V7_HEAD_LR = 1e-4

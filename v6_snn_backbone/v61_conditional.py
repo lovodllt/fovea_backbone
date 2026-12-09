@@ -129,7 +129,13 @@ def capture_frame(model,image,state,rect,capacities,*,library,mark=None):
     # Allocate stable common outputs before capturing any candidate graph.
     c5 = back['c5_det'] if update_cached is not None else back['memory32'].transpose(1,2).reshape(1,384,h//32,w//32)
     initial_features=(sh['c3'],back['c4_blocks']['3'],c5)
-    prototype=topk_static(model._raw(state['preds'],initial_features,rect),rect)
+    readout = getattr(model, 'readout', None)
+    def raw_output(features):
+        if readout is not None:
+            return readout(state['preds'], features, rect, back)
+        return model._raw(state['preds'], features, rect)
+
+    prototype=topk_static(raw_output(initial_features),rect)
     candidates=[{name:value.clone() for name,value in level.items()} for level in prototype]
     diag={'active':route['active'],'active_count':route['active_count'],
           'indices':torch.zeros((1,n),device=dev,dtype=torch.long),
@@ -183,7 +189,7 @@ def capture_frame(model,image,state,rect,capacities,*,library,mark=None):
                 else:
                     stamp('fpn');stamp('head')
                 stamp('prediction_writeback')
-                current=topk_static(model._raw(state['preds'],features,rect),rect)
+                current=topk_static(raw_output(features),rect)
                 for dst,src in zip(candidates,current,strict=True):
                     for name in dst:dst[name].copy_(src[name])
                 diag['indices'].zero_();diag['valid'].zero_()

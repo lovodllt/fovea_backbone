@@ -122,7 +122,7 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
         from v4.detector import Detector
         from v4.decode import topk_static, materialize_static, postprocess_candidates
         model_topk = topk_static
-        if architecture == "v62":
+        if architecture in ("v62", "v7"):
             from .v62_model import topk_static as model_topk
         dev = torch.device(args.device)
         torch.set_num_threads(1)
@@ -135,7 +135,7 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
         full.to(dev).eval()
         torch.manual_seed(SEED)
         model = model_class(theta=theta, **(model_options or {})).to(dev).eval()
-        if architecture not in ('v61', 'v62'):
+        if architecture not in ('v61', 'v62', 'v7'):
             raise ValueError('Use the versioned V6 gate entry')
         if initialize is not None:
             initialize(model)
@@ -158,7 +158,7 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
         from .v61_runtime import capture_buckets
         from .modern_checkpoint import v61_sources
 
-        if architecture == 'v62':
+        if architecture in ('v62', 'v7'):
             from .modern_checkpoint import v62_sources
 
             report['v62_sources'] = v62_sources()
