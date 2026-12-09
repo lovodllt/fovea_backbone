@@ -23,6 +23,103 @@ from .v62_loss import detection_loss
 from .v7_data import Clips, Replay, epoch_groups, loader, localized, mixed_plan, prepare
 
 
+PARENT_REVISION = '4750c5baa40f8a60dd43d65085a42cf777726ef7'
+PARENT_CHAIN_SHA = 'c1e45b56c9395a0e75f3f1cb97d7547dd36b175d79c4c209286f2a63cc9c8129'
+PARENT_RESUME_SHA = '957216cd02371548e4f92ea0c82e1da74d537e1b9af20212dda6c0fc7a280051'
+PARENT_EMA_SHA = '237e02db0f54a947cbd94e565969923e087c437ec4f857ac27e42e71600fc4b9'
+PARENT_METRICS_SHA = '54c43ef17889e29447af650646eba577570a89c53009b77f0b957b3b73cc4457'
+PARENT_PREDICTIONS_SHA = '28dcf5aae04f22e46b5200fe1b2fd73aa631ae5a9ba86e45106eb90d2810d2ae'
+PARENT_EPOCH = 1
+PARENT_UPDATES = 200
+PARENT_PROBE_MIN_UPDATE = 300
+HANDOFF_SOURCES = {'v6_snn_backbone/v7_train.py', 'vid_firstday/v7_chain.py'}
+
+
+def read_json(path):
+    return json.loads(path.read_bytes())
+
+
+def lineage_contract():
+    return {'parent_code_revision': PARENT_REVISION, 'parent_chain_sha256': PARENT_CHAIN_SHA,
+            'parent_resume_sha256': PARENT_RESUME_SHA, 'parent_epoch': PARENT_EPOCH,
+            'parent_updates': PARENT_UPDATES, 'parent_ema_state_sha256': PARENT_EMA_SHA,
+            'parent_metrics_sha256': PARENT_METRICS_SHA, 'parent_predictions_sha256': PARENT_PREDICTIONS_SHA,
+            'parent_rank_microbatch': 4, 'rank_microbatch': 2, 'accumulation_steps': 2,
+            'effective_batch': 16}
+
+
+def check_lineage(lineage, identity):
+    contract = lineage_contract()
+    if (identity['effective_batch'], identity['rank_microbatch']) != (16, 2):
+        raise ValueError('The E1 handoff requires rank microbatch 2 and effective batch 16')
+    hashes = {'parent_best_checkpoint_sha256'}
+    if (set(lineage) != set(contract) | hashes
+            or any(lineage[key] != value for key, value in contract.items())
+            or any(len(lineage[key]) != 64 or set(lineage[key]) - set('0123456789abcdef')
+                   for key in hashes)):
+        raise ValueError('Invalid E1 checkpoint lineage')
+
+
+def load_parent(parent, identity, optimizer):
+    from stage1b.fast.runner import state_sha
+
+    root = parent / 'finetune'
+    chain_path, resume, weight = parent / 'chain_identity.json', root / 'resume.pt', root / 'best_ema.pt'
+    if file_sha256(chain_path) != PARENT_CHAIN_SHA or file_sha256(resume) != PARENT_RESUME_SHA:
+        raise ValueError('The parent chain or committed E1 checkpoint SHA differs')
+    chain = read_json(chain_path)
+    saved = torch.load(resume, map_location='cpu', weights_only=True)
+    old = saved['identity']
+    changed = {'code_revision', 'v7_sources', 'rank_microbatch'}
+    if ({key: value for key, value in old.items() if key not in changed}
+            != {key: value for key, value in identity.items() if key not in changed}
+            or (old['code_revision'], chain['code_revision']) != (PARENT_REVISION, PARENT_REVISION)
+            or identity['code_revision'] == PARENT_REVISION
+            or chain['arguments']['architecture'] != 'v7'
+            or chain['init_sha256'] != identity['initial_sha256']
+            or old['rank_microbatch'] != 4
+            or old['v7_sources'] != chain['v7_sources']
+            or set(old['v7_sources']) != set(identity['v7_sources'])
+            or any(old['v7_sources'][name] != digest for name, digest in identity['v7_sources'].items()
+                   if name not in HANDOFF_SOURCES)
+            or (saved['epoch'], saved['updates']) != (PARENT_EPOCH, PARENT_UPDATES)):
+        raise ValueError('Parent training recipe differs outside the reviewed E1 handoff')
+
+    metrics_path = root / 'metrics_e001.json'
+    if (file_sha256(metrics_path) != PARENT_METRICS_SHA
+            or file_sha256(root / 'pred_e001.json') != PARENT_PREDICTIONS_SHA):
+        raise ValueError('The parent DET E1 validation artifacts differ')
+    metrics, best = read_json(metrics_path), read_json(root / 'best_ema.json')
+    score_keys = ('epoch', 'updates', 'AP', 'AP50', 'AP_small', 'state_sha256')
+    weight_sha = file_sha256(weight)
+    if (metrics['identity'] != old or metrics['images'] != cfg.DET_VAL_IMAGES
+            or (metrics['epoch'], metrics['updates']) != (PARENT_EPOCH, PARENT_UPDATES)
+            or any(best[key] != metrics[key] for key in score_keys)
+            or best['checkpoint_sha256'] != weight_sha
+            or metrics['prediction_sha256'] != PARENT_PREDICTIONS_SHA
+            or metrics['state_sha256'] != PARENT_EMA_SHA
+            or state_sha(saved['ema']) != PARENT_EMA_SHA):
+        raise ValueError('Parent E1 best EMA or DET validation differs from the committed checkpoint')
+    snapshot = torch.load(weight, map_location='cpu', weights_only=True)
+    if ((snapshot['epoch'], snapshot['identity']) != (PARENT_EPOCH, old)
+            or state_sha(snapshot['model']) != PARENT_EMA_SHA):
+        raise ValueError('Parent best weights do not match the validated E1 EMA')
+
+    opt_state = saved['optimizer']
+    local_groups = optimizer.state_dict()['param_groups']
+    for old_group, local_group in zip(opt_state['param_groups'], local_groups, strict=True):
+        if (old_group['lr'] != local_group['peak_lr']
+                or {key: value for key, value in old_group.items() if key != 'lr'}
+                != {key: value for key, value in local_group.items() if key != 'lr'}):
+            raise ValueError('Parent AdamW parameter groups, step schedule or hyperparameters differ')
+    steps = [int(item['step']) for item in opt_state['state'].values()]
+    if not steps or min(steps) < 1 or max(steps) != PARENT_UPDATES:
+        raise ValueError('Parent AdamW has no state at the E1 update')
+    lineage = lineage_contract() | {'parent_best_checkpoint_sha256': weight_sha}
+    check_lineage(lineage, identity)
+    return saved, best, lineage
+
+
 def load_initial(model, initial):
     if file_sha256(initial) != cfg.V7_INIT_SHA:
         raise ValueError('V7 requires the locked E48 EMA file')
@@ -139,6 +236,11 @@ def schedule(vid, det, effective, epoch):
     return [epoch_groups(len(dataset), count, effective, epoch, key) for dataset, key in sources]
 
 
+def probe_finished(args, started, update):
+    return (time.monotonic() - started >= args.probe_seconds
+            and (args.parent_run is None or update >= PARENT_PROBE_MIN_UPDATE))
+
+
 def train_epoch(ddp, optimizer, ema, vid, det, args, rank, device, epoch, update, started):
     from stage1b.fast.runner import atomic_json
 
@@ -186,7 +288,7 @@ def train_epoch(ddp, optimizer, ema, vid, det, args, rank, device, epoch, update
                             'seen_samples': (epoch - 1) * cfg.V7_SAMPLES + epoch_seen,
                             'updated_unix': time.time()})
         if args.mode == 'probe':
-            stop = torch.tensor(int(rank == 0 and time.monotonic() - started >= args.probe_seconds),
+            stop = torch.tensor(int(rank == 0 and probe_finished(args, started, update)),
                                 device=device)
             dist.broadcast(stop, src=0)
             if int(stop):
@@ -213,8 +315,9 @@ def score_and_choose(ema, val, args, epoch, update, identity):
     if old is None or metrics['AP'] > old['AP'] or old['epoch'] == epoch:
         weight = args.out / 'best_ema.pt'
         save_atomic(weight, {'model': ema.state_dict(), 'epoch': epoch, 'identity': identity})
+        provenance = {'lineage': identity['lineage'], 'trained_source': 'child'} if 'lineage' in identity else {}
         atomic_json(best_file, {k: metrics[k] for k in ('AP', 'AP50', 'AP_small', 'epoch',
-                    'updates', 'state_sha256')} | {'checkpoint_sha256': file_sha256(weight)})
+                    'updates', 'state_sha256')} | {'checkpoint_sha256': file_sha256(weight)} | provenance)
 
 
 def train(args, rank, device):
@@ -238,26 +341,43 @@ def train(args, rank, device):
                 'code_revision': args.code_revision}
     checkpoint = args.out / 'resume.pt'
     start_epoch, update = 1, 0
+    saved = None
+    parent_best = None
     if args.resume:
-        if args.mode != 'train':
-            raise ValueError('Only training checkpoints support --resume')
-        saved = torch.load(checkpoint, map_location=device, weights_only=True)
+        saved = torch.load(checkpoint, map_location='cpu', weights_only=True)
+        if 'lineage' in saved['identity']:
+            lineage = saved['identity']['lineage']
+            check_lineage(lineage, identity)
+            identity['lineage'] = lineage
+            if saved.get('lineage') != lineage or saved['epoch'] < PARENT_EPOCH:
+                raise ValueError('Child resume lineage differs')
         if saved['identity'] != identity:
             raise ValueError('Resume identity differs')
+    elif checkpoint.exists():
+        raise ValueError('Use --resume for an existing child run')
+    elif args.parent_run:
+        saved, parent_best, identity['lineage'] = load_parent(args.parent_run, identity, optimizer)
+    lineage = {'lineage': identity['lineage']} if 'lineage' in identity else {}
+    if saved is not None:
         model.load_state_dict(saved['model'], strict=True)
         ema.load_state_dict(saved['ema'], strict=True)
         optimizer.load_state_dict(saved['optimizer'])
         start_epoch, update = saved['epoch'] + 1, saved['updates']
+        if parent_best is not None and args.mode == 'train':
+            if rank == 0:
+                weight = args.out / 'best_ema.pt'
+                save_atomic(weight, {'model': saved['ema'], 'epoch': saved['epoch'], 'identity': identity})
+                atomic_json(args.out / 'best_ema.json', parent_best | lineage | {
+                    'checkpoint_sha256': file_sha256(weight), 'trained_source': 'parent_e1_b4'})
+                save_atomic(checkpoint, saved | {'identity': identity} | lineage)
+            dist.barrier()
+        del saved
         if start_epoch > cfg.V7_EPOCHS:
             if rank == 0 and not (args.out / 'COMPLETE.json').exists():
-                best = json.loads((args.out / 'best_ema.json').read_bytes())
-                atomic_json(args.out / 'COMPLETE.json', {'epoch': saved['epoch'], 'updates': update,
-                            'identity': identity, 'best': best})
+                best = read_json(args.out / 'best_ema.json')
+                atomic_json(args.out / 'COMPLETE.json', {'epoch': start_epoch - 1, 'updates': update,
+                            'identity': identity, 'best': best} | lineage)
             return
-    elif args.mode == 'train' and checkpoint.exists():
-        raise ValueError('Use --resume for existing run')
-    elif args.mode == 'probe' and checkpoint.exists():
-        raise ValueError('Use a separate disposable probe directory')
 
     started = time.monotonic()
     probe_images = 0
@@ -281,7 +401,7 @@ def train(args, rank, device):
         if args.mode == 'probe':
             probe_images += int(sum(stats[1]))
             measured_seconds += seconds
-            done = int(time.monotonic() - started >= args.probe_seconds) if rank == 0 else 0
+            done = int(probe_finished(args, started, update)) if rank == 0 else 0
             flag = torch.tensor(done, device=device)
             dist.broadcast(flag, src=0)
             if int(flag):
@@ -293,7 +413,9 @@ def train(args, rank, device):
                         'physical_batch': args.microbatch,
                         'effective_batch': args.effective, 'identity': identity,
                         'ema_state_sha256': state_sha(ema.state_dict()),
-                    })
+                        'start_update': PARENT_UPDATES if args.parent_run else 0,
+                        'minimum_end_update': PARENT_PROBE_MIN_UPDATE if args.parent_run else 0,
+                    } | lineage)
                 return
         elif rank == 0:
             atomic_json(args.out / 'progress.json', receipt | {'phase': 'validating'})
@@ -306,11 +428,11 @@ def train(args, rank, device):
                     torch.backends.cuda.matmul.allow_tf32 = original_tf32
             save_atomic(checkpoint, {'identity': identity, 'epoch': epoch, 'updates': update,
                         'model': model.state_dict(), 'ema': ema.state_dict(),
-                        'optimizer': optimizer.state_dict()})
+                        'optimizer': optimizer.state_dict()} | lineage)
             atomic_json(args.out / 'progress.json', receipt | {'phase': 'committed'})
             if epoch == cfg.V7_EPOCHS:
                 atomic_json(args.out / 'COMPLETE.json', receipt | {'identity': identity,
-                            'best': json.loads((args.out / 'best_ema.json').read_bytes())})
+                            'best': read_json(args.out / 'best_ema.json')} | lineage)
         dist.barrier()
 
 
@@ -327,8 +449,18 @@ def main():
     parser.add_argument('--code-revision')
     parser.add_argument('--probe-seconds', type=float, default=cfg.PROBE_SECONDS)
     parser.add_argument('--cpu-hw', type=int, nargs=2, default=cfg.DET_HW)
-    parser.add_argument('--resume', action='store_true')
+    resume = parser.add_mutually_exclusive_group()
+    resume.add_argument('--resume', action='store_true')
+    resume.add_argument('--parent-run', type=Path, help='Import the locked E1 B4 chain once')
     args = parser.parse_args()
+    if args.resume and args.mode != 'train':
+        parser.error('--resume requires --mode train')
+    if args.parent_run is not None and args.mode == 'cpu-check':
+        parser.error('--parent-run requires --mode train or probe')
+    if args.parent_run is not None and (
+            args.out.resolve().is_relative_to(args.parent_run.resolve())
+            or (args.effective, args.microbatch) != (16, 2)):
+        parser.error('The E1 child must use a separate output path, effective 16, and microbatch 2')
     args.out.mkdir(parents=True, exist_ok=True)
     if args.mode == 'cpu-check':
         print(json.dumps(gradient_check(args.initial, args.vid, args.out / 'cpu_gradients.json',

@@ -19,6 +19,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--gpu', required=True, type=int, choices=range(cfg.GPU_COUNT))
     p.add_argument('--code-greenlight', required=True, type=Path)
+    p.add_argument('--parent-run',type=Path,default=os.getenv('V7_PARENT_RUN'),
+                   help='Archive of the E1 B4 chain for epoch-boundary B2 recovery')
     args = p.parse_args()
     root = cfg.V7_TRAINING
     revision = (cfg.REPO / '.deployed_revision').read_text().strip()
@@ -42,6 +44,16 @@ def main():
                     gate_sha256=sha(gate_file), code_greenlight_sha256=sha(args.code_greenlight),
                     reviewer_model=reviewer[0], reviewer_session=reviewer[1],
                     v7_graph_library_sha256=library, arguments={'architecture':'v7','gpu':args.gpu})
+    parent = args.parent_run
+    if parent:
+        parent = parent.resolve(strict=True)
+        parent_chain = sha(parent/'chain_identity.json')
+        parent_checkpoint = sha(parent/'finetune/resume.pt')
+        if (parent == root.resolve() or parent_chain != 'c1e45b56c9395a0e75f3f1cb97d7547dd36b175d79c4c209286f2a63cc9c8129'
+            or parent_checkpoint != '957216cd02371548e4f92ea0c82e1da74d537e1b9af20212dda6c0fc7a280051'):
+            raise ValueError('Wrong parent chain or E1 optimizer checkpoint')
+        identity['recovery'] = dict(parent_chain_sha256=parent_chain,parent_checkpoint_sha256=parent_checkpoint,
+                                    committed_updates=200,old_rank_microbatch=4,new_rank_microbatch=2,effective_batch=16)
     chain = root / 'chain_identity.json'
     if chain.exists() and read(chain) != identity:
         raise ValueError('Existing V7 chain belongs to a different deployment')
@@ -55,23 +67,25 @@ def main():
     ddp = [sys.executable,'-m','torch.distributed.run','--standalone',f'--nproc_per_node={len(ranks)}',
            '-m','v6_snn_backbone.v7_train']
     env = {'CUBLAS_WORKSPACE_CONFIG':':4096:8','V7_CODE_REVISION':revision}
-    for micro in (4, 2, 1):
+    for micro in ((2,) if parent else (4, 2, 1)):
         trial = root / f'probe_b{micro}'
         out = trial / 'finetune_probe'
         log = trial / 'jobs/finetune_probe/stdout.log'
         try:
             if not (out / 'probe.json').exists():
-                run_job('finetune_probe',ddp+['--mode','probe','--out',str(out),'--microbatch',str(micro)],
-                        ranks,False,trial,env)
+                probe_cmd = ddp+['--mode','probe','--out',str(out),'--microbatch',str(micro)]
+                if parent: probe_cmd += ['--parent-run',str(parent)]
+                run_job('finetune_probe',probe_cmd,ranks,False,trial,env)
             probe = check_probe(out / 'probe.json')
             atomic(root / 'finetune_probe/probe.json',probe)
             break
         except RuntimeError:
-            if micro == 1 or not log.exists() or 'out of memory' not in log.read_text().lower(): raise
+            if parent or micro == 1 or not log.exists() or 'out of memory' not in log.read_text().lower(): raise
     fin = root / 'finetune'
     if not (fin / 'COMPLETE.json').exists():
         cmd = ddp+['--mode','train','--out',str(fin),'--microbatch',str(micro)]
         if (fin/'resume.pt').exists(): cmd.append('--resume')
+        elif parent: cmd += ['--parent-run',str(parent)]
         peak = probe['rank_peak_reserved_bytes']
         run_job('finetune', cmd, ranks, False, root, env, required_bytes=dict(zip(ranks,peak,strict=True)))
     done, best = read(fin/'COMPLETE.json'), read(fin/'best_ema.json')
