@@ -13,7 +13,7 @@ from .prod_model import _decode_stream_tree
 from .smoke import copy_tree
 from .stream_smoke import choose_sequences
 from .v61_model import enable_deployment
-from .v62_check import image_frame, load_locked
+from .v62_check import configure_ieee, image_frame, load_locked
 from .v62_model import Model, flat
 from .v62_reference import features_from_state, prediction_reference
 from .wide_route import overflow_capacity
@@ -111,9 +111,67 @@ def stage_rows(model, state, active, ids, valid, expected_trace, failures):
 
 
 @torch.inference_mode()
-def run(output, source, lock):
+def projection_comparison(model, state, ids, valid):
+    """Compare full and deployed tile shapes on their exact common inputs."""
+    from torch.nn import functional as F
+
+    c3, c4, c5 = features_from_state(state)
+    c2 = _decode_stream_tree(state["backbone"]["shallow"])["c2"]
+    cases = (("lateral5", c5, model.lateral5, 1, 1), ("lateral4", c4, model.lateral4, 2, 2),
+             ("lateral3", c3, model.lateral3, 4, 4), ("c2_to_p3", c2, model.c2_to_p3, 8, 4))
+
+    def project(x, layer, method):
+        conv = lambda value, weight, bias: F.conv2d(value, weight, bias, stride=layer.stride)
+        if method == "native":
+            return layer(x)
+        if method == "channels_last":
+            return layer(x.contiguous(memory_format=torch.channels_last))
+        if method == "bf16_rounded_bias":
+            output = conv(x, layer.weight, None)
+            return (output.float() + layer.bias.float()[None, :, None, None]).to(output.dtype)
+        weight = layer.weight.float()
+        x = x.float()
+        with torch.autocast("cuda", enabled=False):
+            if method == "fp32_matmul":
+                kh, kw = layer.kernel_size
+                sh, sw = layer.stride
+                cells = x.unfold(2, kh, sh).unfold(3, kw, sw)
+                b, _, h, w, _, _ = cells.shape
+                rows = cells.permute(0, 2, 3, 1, 4, 5).reshape(b, h*w, -1)
+                output = F.linear(rows, weight.flatten(1), layer.bias.float())
+                output = output.transpose(1, 2).reshape(b, -1, h, w)
+            else:
+                output = conv(x, weight, layer.bias.float())
+        return output.to(torch.bfloat16)
+
+    def compare(a, b):
+        difference = (a.float() - b.float()).abs()
+        return {"different": int(difference.count_nonzero()), "max_abs": float(difference.max())}
+
+    def fp(x):
+        return x[valid.flatten()]
+
+    modes = ("native", "channels_last", "bf16_rounded_bias", "fp32", "fp32_matmul")
+    projections = {}
+    for name, field, layer, source_tile, dest_tile in cases:
+        patch = model._patch(field, ids, valid, source_tile, 0, True)
+        projections[name] = {}
+        for method in modes:
+            dense = project(field, layer, method)
+            sparse = project(patch, layer, method)
+            target = model._patch(dense, ids, valid, dest_tile, 0, True)
+            projections[name][method] = compare(fp(sparse), fp(target))
+        dense = project(field, layer, "fp32_matmul")
+        sparse = project(patch, layer, "fp32")
+        target = model._patch(dense, ids, valid, dest_tile, 0, True)
+        projections[name]["sparse_fp32_vs_dense_fp32_matmul"] = compare(fp(sparse), fp(target))
+    return projections
+
+
+def run(output, source, lock, *, projections=False):
     device = torch.device("cuda", 0)
     torch.set_num_threads(1)
+    configure_ieee()
     torch.manual_seed(215)
     model = load_locked(Model(), lock).to(device=device, memory_format=torch.channels_last).eval()
     enable_deployment(model)
@@ -160,7 +218,11 @@ def run(output, source, lock):
                         cap = int(info["executed_slots"])
                         report = stage_rows(model, state, active, info["indices"][:, :cap],
                                             info["valid"][:, :cap], trace, failures)
-                        rows.append(dict(frame=frame, active=int(active.sum()), failures=report))
+                        row = dict(frame=frame, active=int(active.sum()), failures=report)
+                        if projections:
+                            row["projections"] = projection_comparison(
+                                model, state, info["indices"][:, :cap], info["valid"][:, :cap])
+                        rows.append(row)
                     previous = gold
                 results[sequence] = rows
                 output.write_text(json.dumps(results, indent=2) + "\n")
@@ -173,8 +235,9 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--vid-root", default=VID_VAL, type=Path)
     parser.add_argument("--lock", default=V62_BACKBONE, type=Path)
+    parser.add_argument("--projections", action="store_true")
     args = parser.parse_args()
-    run(args.output, args.vid_root, args.lock)
+    run(args.output, args.vid_root, args.lock, projections=args.projections)
 
 
 if __name__ == "__main__":
