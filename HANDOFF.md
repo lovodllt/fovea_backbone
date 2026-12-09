@@ -57,3 +57,11 @@ COCO 蒸馏按 5,000 张 COCO val 的最低验证损失选择骨干 EMA，VisDro
 14:06 在原 tmux 窗口核实训练进程 `1191623` 和四个 worker 仍在运行，进度为 E9 第 257/1,849 批，共 15,049 步。E8 权重和曲线于 14:04 写入集群。本机 relay 始终监听。启动时只手动发送了进度，遗漏集群端的持续发送进程。
 
 已从同一训练链补传 [进度](results/incoming/v6_v61_pretrain_progress.json) 和 [COCO 验证曲线](results/incoming/v6_v61_pretrain_curves.json)。持续发送进程位于 `llt:v61-transfer`，独立部署在运行目录的 `transfer/`，提交 `2a2fe7c`。它只发送已变更的回执，未收到 HTTP 200 时继续重试。两轮自动接收分别为 14:08:51 的 15,369 步和 14:09:53 的 15,497 步。原训练进程继续执行。
+
+## 17:49 DET 探针恢复
+
+COCO E24 于 17:47 完成 44,376 步，进程退出码 0，最佳验证损失 0.798462。E24 C3/C4/C5 验证余弦为 0.861694/0.685897/0.651351。集群与本机的骨干 EMA SHA-256 均为 `aa79482fb582f56b13625c7a821fc60515bdce4167ca1d9a047ea7fd2458670e`。[完成回执](results/incoming/v6_v61_pretrain_COMPLETE.json)
+
+17:49 的 DET 探针因共享卡分配上限 12.05 GiB 在 rank 1 OOM。原始记录归档到集群运行目录 `job_attempts/finetune_probe_1749_oom/`。恢复提交 `2c4898a` 从每次准入实测的最小空闲显存扣除 3,072 MiB。GPU 0–2 和 GPU 3 的分配比例分别为 0.7907 和 0.8909。恢复入口 `run.py train --gpu 3 --det-only` 要求原门禁和 COCO 完成回执，校验后复用原骨干、链身份和评分等待程序。四卡探针保持每卡 B4、全局有效 16，120.04 秒完成 426 步，吞吐 56.8 图/秒，峰值预留显存 14.63 GiB。[DET 探针](results/incoming/v6_v61_finetune_probe_probe.json)
+
+正式 DET 在 `llt:v61-det-2c4898a` 运行，PID `1195657`。E1 完成 6,471 图和 405 步，耗时 134.0 秒，训练损失 1.8940。18:19:04，`llt:v61-transfer` 自动送达 E2 第 128 步（累计 533 步）的进度与 E1 曲线。按首轮和探针的实测步速，计入每三轮一次的验证与存盘余量，预计 DET E24 于北京时间 19:07–19:20 完成。后续由原链运行两种 VID 模式，本机官方评分程序保持等待该链的预测包。[DET 进度](results/incoming/v6_v61_finetune_progress.json) · [DET 曲线](results/incoming/v6_v61_finetune_curves.json)
