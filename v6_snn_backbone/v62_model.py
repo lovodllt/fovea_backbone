@@ -144,6 +144,8 @@ def torch_topk_static(raw, rects):
 
 
 class Model(V61):
+    p3_downsample = nn.Conv2d
+
     def __init__(self, theta=.05, classes=10, expansion=3):
         super().__init__(theta=theta, classes=classes)
         if classes != 10 or expansion != 3:
@@ -151,7 +153,7 @@ class Model(V61):
         for block in self.stage32:
             block.norm_mem = nn.LayerNorm(384)
         self.c5_out_norm = nn.LayerNorm(384)
-        self.c2_to_p3 = nn.Conv2d(96, 128, 2, stride=2)
+        self.c2_to_p3 = self.p3_downsample(96, 128, 2, stride=2)
         # A shared bias on the four subcells cancels in the softmax.
         self.phase = nn.Conv2d(96, 1, 1, bias=False)
         self.register_buffer("p5_shifts", torch.tensor(SHIFTS).float() * .5, persistent=False)
