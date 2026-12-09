@@ -132,8 +132,12 @@ class Model(Base):
         for level,(feature,stride) in enumerate(zip((p3,p4,p5),(8,16,32),strict=True)):
             logits=self.head.raw_logits(feature.flatten(2).transpose(1,2))
             box=logits['box_logits']
-            result[str(level)]={**logits,'box':F.softplus(box if box.dtype==torch.float64 else box.float())*stride}
+            result[str(level)]={**logits,'box':self._box_distances(box,stride)}
         return result
+
+    @staticmethod
+    def _box_distances(logits,stride):
+        return F.softplus(logits if logits.dtype==torch.float64 else logits.float())*stride
 
     def _gather_dense_predictions(self,dense,features,ids):
         """Pack only candidate rows from native maps for active-only commit."""
@@ -233,7 +237,7 @@ class Model(Base):
                 else:
                     result[str(level)][name]=self._write(preds[str(level)][name],idx,value,validity)
             raw=outputs['box_logits'][:,:,start:end].reshape(b,k*size,4)
-            dist=F.softplus(raw if raw.dtype==torch.float64 else raw.float())*stride
+            dist=self._box_distances(raw,stride)
             if mutable:
                 result[str(level)]['box']=write_points(preds[str(level)]['box'],idx,
                     dist.reshape(b,k,size,4),live)

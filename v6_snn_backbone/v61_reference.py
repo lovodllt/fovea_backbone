@@ -167,6 +167,10 @@ def fullframe_crosscheck(device, first, second, dtype=torch.float32, target_hw=(
         live = active.reshape(1,th,tw).repeat_interleave(side,1).repeat_interleave(side,2).flatten(1)
         for key in ('cls','ctr','box_logits','box'):
             a,b = preds[str(level)][key][live],gold[str(level)][key][live]
+            if key=='box' and dtype==torch.float32:
+                # Round the independent reference decoder once to the output dtype.
+                logits = gold[str(level)]['box_logits'][live]
+                b = (F.softplus(logits.double())*(8<<level)).float()
             (decoded_box if key=='box' else head)[f'p{level+3}.{key}']=float((a-b).abs().max())
     errors['active_head'] = head
     errors['decoded_box'] = decoded_box

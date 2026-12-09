@@ -57,6 +57,13 @@ class Model(ModernModel):
         # self.stage32 retains two 384-channel, 8-head residual attention blocks.
 
     @staticmethod
+    def _box_distances(logits,stride):
+        if logits.dtype==torch.float32:
+            # Evaluate softplus in FP32 without exp of a positive logit.
+            return torch.logaddexp(logits,torch.zeros_like(logits))*stride
+        return ModernModel._box_distances(logits,stride)
+
+    @staticmethod
     def _sincos(y,x,dtype,height,width):
         frequency=torch.exp(torch.arange(96,device=y.device,dtype=torch.float32)*(-math.log(10000.)/96))
         # Absolute P5 cell-center coordinates: an adjacent cell has the same
