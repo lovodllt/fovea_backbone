@@ -31,8 +31,11 @@ def put(path, name):
         response.read()
         if response.status != 200:
             print(f'Local transfer HTTP {response.status}; retained {dest}', flush=True)
+            return False
+        return True
     except OSError as exc:
         print(f'Local transfer unavailable ({exc}); retained {dest}', flush=True)
+        return False
     finally:
         conn.close()
 

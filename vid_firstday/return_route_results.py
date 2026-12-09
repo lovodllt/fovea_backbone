@@ -5,14 +5,17 @@ import json
 import time
 from pathlib import Path
 
-from device_job import put
+if __package__:
+    from .device_job import put
+else:
+    from device_job import put
 
 
-def send_results(root, identity):
+def send_results(root, identity, prefix=None):
     if hashlib.sha256((root/'chain_identity.json').read_bytes()).hexdigest()!=identity:
         raise ValueError('training chain identity changed')
     sent={}
-    prefix=f'v6_route_{identity[:12]}_'
+    prefix=prefix or f'v6_route_{identity[:12]}_'
     while True:
         files=[root/'chain_identity.json',root/'awaiting_official_score.json',root/'COMPLETE.json']
         for stage in ('pretrain_probe','pretrain','finetune_probe','finetune','video'):
@@ -48,13 +51,16 @@ def send_results(root, identity):
             if sent.get(path)==stamp:
                 continue
             try:
-                put(path,prefix+'_'.join(path.relative_to(root).parts))
+                delivered = put(path,prefix+'_'.join(path.relative_to(root).parts))
             except (OSError,RuntimeError) as exc:
                 print(f'{path.name}: {exc}',flush=True)
                 continue
-            sent[path]=stamp
+            if delivered:
+                sent[path]=stamp
         terminal=(root/'awaiting_official_score.json',root/'COMPLETE.json')
-        if any(path in sent for path in terminal) and all(p in sent for p in files if p.is_file()):
+        if any(path in sent for path in terminal) and all(
+            sent.get(path)==path.stat().st_mtime_ns for path in files if path.is_file()
+        ):
             return
         time.sleep(60)
 
@@ -63,5 +69,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run',type=Path)
     parser.add_argument('identity')
+    parser.add_argument('--prefix', help='Receipt prefix, including the trailing underscore')
     args=parser.parse_args()
-    send_results(args.run.resolve(),args.identity)
+    send_results(args.run.resolve(),args.identity,args.prefix)
