@@ -168,6 +168,7 @@ def projection_comparison(model, state, ids, valid):
     return projections
 
 
+@torch.inference_mode()
 def run(output, source, lock, *, projections=False):
     device = torch.device("cuda", 0)
     torch.set_num_threads(1)

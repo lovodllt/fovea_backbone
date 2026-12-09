@@ -38,6 +38,7 @@ def v62_sources():
     from project_config import REPO
 
     model_files = (*V61_ROUTES, *SHARED_SOURCES, "v62_model.py", "v62_loss.py",
+                   "v62_kernels.py", "v62_history.py", "v62_topk.py",
                    "v62_check.py", "v62_reference.py", "modern_real_b2.py",
                    "modern_video_parity.py", "stream_smoke.py", "smoke.py",
                    "v61_conditional_probe.py",

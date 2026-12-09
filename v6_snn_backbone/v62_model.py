@@ -112,6 +112,13 @@ class Head(nn.Module):
 
 
 def topk_static(raw, rects):
+    if rects.is_cuda and rects.shape == (1, 4) and rects.dtype == torch.float32 and not torch.is_grad_enabled():
+        from .v62_topk import topk_static as fused_topk
+        return fused_topk(raw, rects)
+    return torch_topk_static(raw, rects)
+
+
+def torch_topk_static(raw, rects):
     """Rank IoU-aware class probabilities with the shared canonical tie order."""
     result = []
     for level in raw:
@@ -150,6 +157,10 @@ class Model(V61):
         self.register_buffer("p5_shifts", torch.tensor(SHIFTS).float() * .5, persistent=False)
         self.head = Head()
 
+    def enable_inference_kernels(self):
+        from .v62_kernels import install_point_norm
+        install_point_norm(self, native_moments=True)
+
     def fast_step(self, image, state=None):
         return fast_step(self, image, state, with_confidence=True)
 
@@ -160,6 +171,9 @@ class Model(V61):
         return flat(2 * torch.stack(((tr + br) - (tl + bl), (bl + br) - (tl + tr)), 1))
 
     def _history(self, obs, old, ids, h, w, motion, cold, position_table):
+        if not cold and position_table is not None and old.is_cuda and not torch.is_grad_enabled():
+            from .v62_history import aligned_history
+            return aligned_history(obs,old,ids,h,w,motion,position_table,V62_CONF_MIN)
         y = ids[..., None] // w + self.neighbor_dy
         x = ids[..., None] % w + self.neighbor_dx
         inside = (y >= 0) & (y < h) & (x >= 0) & (x < w)
@@ -224,14 +238,14 @@ class Model(V61):
                 det = readout.transpose(1, 2).reshape(b, 384, h, w)
             else:
                 previous = prior[:, :, 4]
-                alpha = (.4 + .6 * (1 - F.cosine_similarity(sample, previous, dim=-1))).clamp(.4, 1)
-                alpha = torch.where(trusted, alpha, 1.).unsqueeze(-1)
-                updated = torch.lerp(previous, sample, alpha.to(sample.dtype))
                 if direct:
-                    self._direct_write(memory.transpose(1, 2).reshape(b, 384, h, w),
-                                       updated.reshape(-1, 384, 1, 1), ids, valid, 1)
+                    from .v62_history import update_memory
+                    update_memory(memory, sample, previous, ids, valid, trusted)
                     self._direct_write(det, readout.reshape(-1, 384, 1, 1), ids, valid, 1)
                 else:
+                    alpha = (.4 + .6 * (1 - F.cosine_similarity(sample, previous, dim=-1))).clamp(.4, 1)
+                    alpha = torch.where(trusted, alpha, 1.).unsqueeze(-1)
+                    updated = torch.lerp(previous, sample, alpha.to(sample.dtype))
                     memory = self._write(memory, ids, updated, valid)
                     det = self._write(flat(det), ids, readout, valid).transpose(1, 2).reshape_as(det)
         caches = {"c4_down": down4, "c4_blocks": {str(i): v for i, v in enumerate(blocks4)},
@@ -239,10 +253,26 @@ class Model(V61):
                   "memory32": memory, "c5_det": det}
         return (c3, blocks4[-1], det), caches
 
+    def _project_p4(self, field):
+        layer = self.lateral4
+        if (not field.is_cuda or not torch.is_autocast_enabled("cuda")
+                or torch.get_autocast_dtype("cuda") != torch.bfloat16):
+            return layer(field)
+        # CUDA chooses different BF16 convolution kernels for the dense grid
+        # and 2x2 tiles. Use IEEE FP32 here and round once before the FPN add.
+        cudnn = torch.backends.cudnn
+        with torch.autocast("cuda", enabled=False), cudnn.flags(
+            enabled=cudnn.enabled, benchmark=cudnn.benchmark,
+            benchmark_limit=cudnn.benchmark_limit, deterministic=cudnn.deterministic,
+            allow_tf32=False,
+        ):
+            projected = F.conv2d(field.float(), layer.weight.float(), layer.bias.float())
+        return projected.to(torch.bfloat16)
+
     def fpn(self, c2, features):
         c3, c4, c5 = features
         p5 = self.lateral5(c5)
-        p4 = self.lateral4(c4) + up(p5)
+        p4 = self._project_p4(c4) + up(p5)
         p3 = self.lateral3(c3) + self.c2_to_p3(c2) + up(p4)
         return p3, p4, p5
 
@@ -271,7 +301,7 @@ class Model(V61):
         read = lambda x, tile, halo=0: self._patch(x, ids, valid, tile, halo, direct)
         write = self._direct_write if direct else self.shallow._write_core
         p5 = self.lateral5(read(c5, 1))
-        p4 = self.lateral4(read(c4, 2)) + up(p5)
+        p4 = self._project_p4(read(c4, 2)) + up(p5)
         c2_patch = read(c2, 8)
         p3 = self.lateral3(read(c3, 4)) + self.c2_to_p3(c2_patch) + up(p4)
         phase = self.phase_offset(c2_patch)

@@ -137,7 +137,16 @@ def prediction_reference(model, c2, features, active, old=None, *, trace=None, c
 
     if committed_pyramid is None:
         p5 = commit(conv(c5, model.lateral5), 2)
-        p4 = commit(conv(c4, model.lateral4) + F.interpolate(p5, size=c4.shape[-2:], mode="nearest"), 1)
+        if (c4.is_cuda and torch.is_autocast_enabled("cuda")
+                and torch.get_autocast_dtype("cuda") == torch.bfloat16):
+            layer = model.lateral4
+            with torch.autocast("cuda", enabled=False):
+                rows = c4.permute(0, 2, 3, 1).float()
+                lateral4 = F.linear(rows, layer.weight[..., 0, 0].float(), layer.bias.float())
+            lateral4 = lateral4.permute(0, 3, 1, 2).to(torch.bfloat16)
+        else:
+            lateral4 = conv(c4, model.lateral4)
+        p4 = commit(lateral4 + F.interpolate(p5, size=c4.shape[-2:], mode="nearest"), 1)
         p3 = commit(conv(c3, model.lateral3) + conv(c2, model.c2_to_p3, stride=2)
                     + F.interpolate(p4, size=c3.shape[-2:], mode="nearest"), 0)
         pyramid = {f"fpn_p{i+3}": p for i, p in enumerate((p3, p4, p5))}

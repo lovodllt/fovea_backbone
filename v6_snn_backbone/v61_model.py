@@ -247,6 +247,8 @@ def enable_deployment(model,*,mutable_cache=False):
     enable_zero(model,mutable_cache=mutable_cache)
     model._v61_direct=True
     model._v61_direct_calls=0
+    if hasattr(model,'enable_inference_kernels'):
+        model.enable_inference_kernels()
     return model
 
 

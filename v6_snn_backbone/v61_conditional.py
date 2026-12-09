@@ -10,7 +10,7 @@ import torch
 
 
 class FrameGraph:
-    def __init__(self,library,route_graph,bucket_graphs,count,capacities,keepalive=(),*,trace_selector=False):
+    def __init__(self,library,route_graph,bucket_graphs,count,capacities,keepalive=(),*,trace_selector=False,use_switch=False):
         caps=tuple(capacities)
         if not caps or tuple(sorted(set(caps)))!=caps or len(caps)!=len(bucket_graphs):
             raise ValueError('capacities must be unique sorted and match bucket graphs')
@@ -20,9 +20,10 @@ class FrameGraph:
         self.lib=ctypes.CDLL(str(library))
         self.lib.v61_cg_error.argtypes=[ctypes.c_int];self.lib.v61_cg_error.restype=ctypes.c_char_p
         self.lib.v61_cg_check.argtypes=[ctypes.c_size_t,ctypes.POINTER(ctypes.c_int)];self.lib.v61_cg_check.restype=ctypes.c_int
-        self.lib.v61_cg_build.argtypes=[ctypes.POINTER(ctypes.c_void_p),ctypes.c_size_t,
+        build = self.lib.v62_cg_build if use_switch else self.lib.v61_cg_build
+        build.argtypes=[ctypes.POINTER(ctypes.c_void_p),ctypes.c_size_t,
             ctypes.POINTER(ctypes.c_size_t),ctypes.c_int,ctypes.c_size_t,ctypes.c_size_t,ctypes.c_size_t]
-        self.lib.v61_cg_build.restype=ctypes.c_int
+        build.restype=ctypes.c_int
         self.lib.v61_cg_launch.argtypes=[ctypes.c_void_p,ctypes.c_size_t];self.lib.v61_cg_launch.restype=ctypes.c_int
         self.lib.v61_cg_destroy.argtypes=[ctypes.c_void_p];self.lib.v61_cg_destroy.restype=ctypes.c_int
         self.route_graph=route_graph
@@ -45,8 +46,7 @@ class FrameGraph:
         array=(ctypes.c_size_t*len(raw))(*raw)
         debug_ptr = 0 if self.selector_trace is None else self.selector_trace.data_ptr()
         with torch.cuda.device(self.device):
-            code=self.lib.v61_cg_build(ctypes.byref(self.handle),route,array,len(raw),
-                                       count.data_ptr(),self.caps.data_ptr(),debug_ptr)
+            code=build(ctypes.byref(self.handle),route,array,len(raw),count.data_ptr(),self.caps.data_ptr(),debug_ptr)
         if code:self._raise(code,'conditional parent build')
 
     def _raise(self,code,where):
@@ -197,6 +197,6 @@ def capture_frame(model,image,state,rect,capacities,*,library,mark=None):
             graph,info=_record_keep(step,dev)
             graphs.append(graph);results.append(info)
     copy_tree(state,saved)
-    parent=FrameGraph(library,route_graph,graphs,route['active_count'],caps,
+    parent=FrameGraph(library,route_graph,graphs,route['active_count'],caps,use_switch=update_cached is not None,
                       keepalive=(model,image,state,rect,route,diag,candidates,sh,results,saved,prototype,position_table))
     return parent,candidates,diag
