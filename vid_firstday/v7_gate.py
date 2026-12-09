@@ -18,6 +18,25 @@ from .device_job import put
 PREFIX = 'v7_gate'
 
 
+def quarter_history(model, device):
+    import torch
+    from v6_snn_backbone.v62_history import aligned_history
+    h, w = 5, 7
+    ids = torch.arange(h*w, device=device)[None]
+    result = {}
+    generator = torch.Generator(device=device).manual_seed(215)
+    for dtype in (torch.float32, torch.bfloat16):
+        obs = torch.randn((1,h*w,384), device=device, dtype=dtype, generator=generator)
+        old = torch.randn(obs.shape, device=device, dtype=dtype, generator=generator)
+        table = torch.zeros_like(obs[0])
+        for dy, dx in ((.25,-.75),(-.25,.75),(.5,0.)):
+            motion = dict(p5_shift=torch.tensor([[dy,dx]],device=device), shift_confidence=torch.ones(1,device=device))
+            expected = model._history(obs,old,ids,h,w,motion,False,None)
+            actual = aligned_history(obs,old,ids,h,w,motion,table,cfg.V62_CONF_MIN)
+            result[f'{dtype}:{dy},{dx}'] = all(torch.equal(actual[i],expected[i]) for i in (0,2,3))
+    return result
+
+
 def independent(model, device, dtype):
     import torch
     from v6_snn_backbone.v62_check import image_frame
@@ -79,6 +98,9 @@ def measure(out, library):
         m=Model();load_initial(m,cfg.V7_INIT);return m.to(device=device,dtype=dtype)
     b2=gradient_check(cfg.V7_INIT,cfg.VID_TRAIN,out/'real_b2.json',(384,640),device)
     if not b2['passed']: raise RuntimeError('real B2 failed')
+    with torch.no_grad():
+        quarters = quarter_history(factory(torch.float32),device)
+    v61_gate.write(out/"quarter_history.json",quarters)
     for dtype in (torch.float64,torch.float32):
         model=factory(dtype).eval()
         if dtype==torch.float32: model.to(memory_format=torch.channels_last);enable_deployment(model)
@@ -104,7 +126,7 @@ def assess(out,rc,label,revision,library):
     stream=read('stream.json');device=read(label+'_device.json');rows=stream.get('frames',[])
     warm=[r for r in rows if not r['cold']];summary=stream.get('summary',{});parity=stream.get('video_math',{})
     band=summary.get('in_band',{}).get('full_over_v6',{});stable=stream.get('stability',{})
-    checks={'completed':rc==0 and stream.get('status')=='complete',
+    checks={'quarter_history':len(read('quarter_history.json'))==6 and all(read('quarter_history.json').values()),'completed':rc==0 and stream.get('status')=='complete',
       'exclusive_5090':device.get('exclusive') is True and '5090' in stream.get('gpu',''),
       'fp64':read('full_float64.json').get('passed') is True,'fp32':read('full_float32.json').get('passed') is True,
       'real_b2':read('real_b2.json').get('passed') is True,

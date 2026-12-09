@@ -38,11 +38,11 @@ def _history_kernel(OBS, OLD, IDS, SHIFT, CONF, POS, PRIOR, NEIGHBOR_POS, INSIDE
         b = tl.load(OLD + (y0*W+x1)*MN + channel*MC, mask, 0).to(tl.float32)
         c = tl.load(OLD + (y1*W+x0)*MN + channel*MC, mask, 0).to(tl.float32)
         d = tl.load(OLD + (y1*W+x1)*MN + channel*MC, mask, 0).to(tl.float32)
-        # Fractional shifts are always 0 or 1/2. Match the two public lerps,
-        # including the intermediate rounding for a low-precision memory.
-        u = tl.where(px == x0, a, tl.fma(-.5,b-a,b)).to(OLD.dtype.element_ty).to(tl.float32)
-        v = tl.where(px == x0, c, tl.fma(-.5,d-c,d)).to(OLD.dtype.element_ty).to(tl.float32)
-        value = tl.where(py == y0, u, tl.fma(-.5,v-u,v))
+        # PyTorch lerp rounds once after each axis. V7 also uses quarter cells.
+        wx, wy = px - x0, py - y0
+        u = tl.where(wx < .5, tl.fma(wx, b-a, a), tl.fma(wx-1., b-a, b)).to(OLD.dtype.element_ty).to(tl.float32)
+        v = tl.where(wx < .5, tl.fma(wx, d-c, c), tl.fma(wx-1., d-c, d)).to(OLD.dtype.element_ty).to(tl.float32)
+        value = tl.where(wy < .5, tl.fma(wy, v-u, u), tl.fma(wy-1., v-u, v))
     else:
         value = tl.load(OBS + current_id * ON + channel * OC, mask, 0).to(tl.float32)
     tl.store(PRIOR + base, value, mask)
@@ -58,7 +58,7 @@ def aligned_history(obs, old, ids, height, width, motion, table, threshold):
     _history_kernel[(k, 9, triton.cdiv(channels, 128))](
         obs, old, ids, motion["p5_shift"], motion["shift_confidence"], table,
         prior, positions, inside, trusted, height, width, channels, threshold,
-        obs.stride(1), obs.stride(2), old.stride(1), old.stride(2), ids.stride(1), 128,
+        obs.stride(1), obs.stride(2), old.stride(1), old.stride(2), ids.stride(1), 128, enable_fp_fusion=False,
     )
     return prior, positions, inside, trusted
 
