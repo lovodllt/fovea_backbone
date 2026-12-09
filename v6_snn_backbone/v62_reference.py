@@ -123,7 +123,7 @@ def features_from_state(state):
     return (_decode_stream_tree(back["shallow"])["c3"], back["c4_blocks"]["3"], back["c5_det"])
 
 
-def prediction_reference(model, c2, features, active, old=None):
+def prediction_reference(model, c2, features, active, old=None, *, trace=None, committed_pyramid=None):
     c3, c4, c5 = features
     th, tw = c5.shape[-2:]
     active = active.reshape(1, 1, th, tw)
@@ -135,24 +135,39 @@ def prediction_reference(model, c2, features, active, old=None):
         key = f"fpn_p{i+3}"
         return _commit(x, None if old is None else old["fpn"][key], active, (4, 2, 1)[i])
 
-    p5 = commit(conv(c5, model.lateral5), 2)
-    p4 = commit(conv(c4, model.lateral4) + F.interpolate(p5, size=c4.shape[-2:], mode="nearest"), 1)
-    p3 = commit(conv(c3, model.lateral3) + conv(c2, model.c2_to_p3, stride=2)
-                + F.interpolate(p4, size=c3.shape[-2:], mode="nearest"), 0)
+    if committed_pyramid is None:
+        p5 = commit(conv(c5, model.lateral5), 2)
+        p4 = commit(conv(c4, model.lateral4) + F.interpolate(p5, size=c4.shape[-2:], mode="nearest"), 1)
+        p3 = commit(conv(c3, model.lateral3) + conv(c2, model.c2_to_p3, stride=2)
+                    + F.interpolate(p4, size=c3.shape[-2:], mode="nearest"), 0)
+        pyramid = {f"fpn_p{i+3}": p for i, p in enumerate((p3, p4, p5))}
+    else:
+        pyramid = committed_pyramid
     head = model.head
     preds = {}
-    for level, (p, stride, tile) in enumerate(zip((p3, p4, p5), (8, 16, 32), (4, 2, 1), strict=True)):
-        context = F.gelu(_point_norm(conv(p, head.context, groups=p.shape[1], padding=1), head.context_norm))
+    for level, (p, stride, tile) in enumerate(zip(pyramid.values(), (8, 16, 32), (4, 2, 1), strict=True)):
+        fields = {} if trace is not None else None
 
-        def tower(layers):
+        def record(name, value):
+            if fields is not None:
+                fields[name] = value.flatten(2).transpose(1, 2)
+            return value
+
+        pre = record("context.conv", conv(p, head.context, groups=p.shape[1], padding=1))
+        context = record("context.output", F.gelu(_point_norm(pre, head.context_norm)))
+
+        def tower(name, layers):
             x = context
             for i in range(0, len(layers), 3):
-                x = F.relu(_point_norm(conv(x, layers[i]), layers[i+1]))
+                x = record(f"{name}.{i}", conv(x, layers[i]))
+                x = record(f"{name}.{i+2}", F.relu(_point_norm(x, layers[i+1])))
             return x
 
-        box_features = tower(head.box_tower)
-        cls = conv(tower(head.cls_tower), head.classifier).flatten(2).transpose(1, 2)
+        box_features = tower("box", head.box_tower)
+        cls = conv(tower("cls", head.cls_tower), head.classifier).flatten(2).transpose(1, 2)
         logits = conv(box_features, head.regressor).flatten(2).transpose(1, 2)
+        if trace is not None:
+            trace[level] = dict(fields, cls=cls, box_logits=logits)
         groups = logits.unflatten(-1, (4, 16))
         output_dtype = torch.float64 if groups.dtype == torch.float64 else torch.float32
         groups = groups.double()
@@ -173,7 +188,7 @@ def prediction_reference(model, c2, features, active, old=None):
             pred = {k: torch.where(live[..., None], v, old["preds"][str(level)][k])
                     for k, v in pred.items()}
         preds[str(level)] = pred
-    return {"fpn": {f"fpn_p{i+3}": p for i, p in enumerate((p3, p4, p5))}, "preds": preds}
+    return {"fpn": pyramid, "preds": preds}
 
 
 def video_gold(model, state, active, previous):
