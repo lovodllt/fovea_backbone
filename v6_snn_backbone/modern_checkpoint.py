@@ -25,6 +25,7 @@ def v61_sources():
     names = (*V61_ROUTES, *SHARED_SOURCES, "v61_reference.py")
     names += tuple(name for name in ("v61_conditional.py", "v61_conditional.cu") if (root / name).exists())
     actual = {name: file_sha256(root / name) for name in names}
+    actual["project_config.py"] = file_sha256(root.parent / "project_config.py")
     binding = os.environ.get("V61_GATE_SOURCES")
     if binding is None:
         return actual

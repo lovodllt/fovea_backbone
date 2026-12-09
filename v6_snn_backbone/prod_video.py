@@ -18,12 +18,12 @@ import torch
 
 from .modern_checkpoint import (architecture_args, model_for_v61, v61_sources, capture_v61_frame, v61_library)
 from .smoke import capture, clone_tree, copy_tree, digest, percentile
+from .v61_runtime import materialize_candidates
 from stage1.train import state_sha
 from v3.data import eval_geometry, prepare_rgb
 from v4.decode import topk_static, materialize_static, postprocess_candidates
 
-BUCKETS = (0, 64, 128, 256, 512)
-from project_config import DET_HW, ROUTE_THETA as THETA, FULL_HIGH_SHA, FULL_HIGH_CHECKPOINT as FULL_HIGH_DEFAULT, TEACHER as FULL_HIGH_OFFICIAL_DEFAULT
+from project_config import DET_HW, ROUTE_THETA as THETA, FULL_HIGH_SHA, FULL_HIGH_CHECKPOINT as FULL_HIGH_DEFAULT, TEACHER as FULL_HIGH_OFFICIAL_DEFAULT, V61_BUCKETS
 FULL_HIGH_STATE_SHA = '6bc36c3f63fe0afa47156040ab7422a7ee4ffe864bd9ebfbae4a90601cc17b7c'
 FULL_HIGH_GATE_SOURCES = {
     'v4/detector.py':'27b31de9e23cb664bfb3092b2c6a40a04a0de4e1a638acecd6fc61400e3b11ca',
@@ -276,7 +276,7 @@ def main():
             torch.cuda.current_stream(dev).wait_stream(side)
             total=(image.shape[-2]//32)*(image.shape[-1]//32)
             caps=tuple(sorted({c for c in (768,1024,1536,total) if 512<c<=total}))
-            whole=capture_v61_frame(model,image,state,rect,(*BUCKETS,*caps))
+            whole=capture_v61_frame(model,image,state,rect,(*V61_BUCKETS,*caps))
             dense=torch.cuda.CUDAGraph()
             with torch.cuda.graph(dense):
                 raw,_,_=model.step(image,None,512,valid_rects=rect)
@@ -294,7 +294,7 @@ def main():
                 with torch.cuda.graph(full_graph):
                     full_raw,_=full_high(image,rect)
                     full_candidates=topk_static(full_raw,rect)
-            meta['capture_counts']={'event_bucket_count':len(BUCKETS)+len(caps),'dense':1,
+            meta['capture_counts']={'event_bucket_count':len(V61_BUCKETS)+len(caps),'dense':1,
                                     'full_high':int(full_graph is not None), 'complete_frame':int(whole is not None)}
             meta['cold_attention']={'height_tiles':image.shape[-2]//32,'width_tiles':image.shape[-1]//32,
                 'tokens':(image.shape[-2]//32)*(image.shape[-1]//32), 'heads':8, 'blocks':2,
@@ -330,12 +330,8 @@ def main():
                                         if graph.launches-launches_before != 1:
                                             raise RuntimeError('V6.1 complete frame issued unexpected graph launch count')
                                         active=None;tiles=info['active'].numel();bucket=None;fallback=False
-                                    candidates=materialize_static(cand)
+                                    candidates=materialize_candidates(cand)
                                     pred=postprocess_candidates(candidates,[geometry])[0]
-                                    if whole is not None and mode=='event' and index>0:
-                                        active=int(info['active_count'])
-                                        bucket=int(info['executed_slots'])
-                                        fallback=active>512
                                     return pred,active,tiles,info,bucket,fallback,len(candidates[0]['scores'])
                                 def baseline_inference():
                                     image.copy_(prepare_rgb(torch.from_numpy(rgb).to(dev),geometry))
@@ -354,8 +350,11 @@ def main():
                                 # Counters are transferred after both service intervals.
                                 dropped=None if info is None else int(info['dropped'].item())
                                 if dropped:raise RuntimeError('active tiles lost')
-                                if mode=='event' and index==0:
+                                if mode=='event':
                                     active=int(info['active_count'].item())
+                                    if index>0:
+                                        bucket=int(info['executed_slots'].item())
+                                        fallback=active>512
                                 write_predictions(output,frame_no,pred)
                                 row={'mode':mode,'sequence':sequence,'frame':frame_no,'cold':mode=='dense' or index==0,
                                      'elapsed_ms':elapsed,'active':active,'tiles':tiles,'dropped':dropped,

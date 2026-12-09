@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 import torch
 
-from project_config import DET_HW, ROUTE_THETA as THETA, SEED, SPEED_TARGET
+from project_config import DET_HW, ROUTE_THETA as THETA, SEED, SPEED_TARGET, V61_BUCKETS
 from .model import Model
 from .smoke import capture, clone_tree, copy_tree, digest, percentile, synchronized_time
 
@@ -188,7 +188,8 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
             overflow_caps = sorted({overflow_capacity(n,nt) for n in range(513,nt+1)}) if overflow_graphs else []
             buckets = {}
             if capture_frame is not None:
-                capacities = (*BUCKETS,*overflow_caps)
+                from .v61_runtime import materialize_candidates
+                capacities = (*V61_BUCKETS,*overflow_caps)
                 whole = capture_frame(model, image, state, rect, capacities)
                 if inspect_frame is not None:
                     report['frame_inspection'] = inspect_frame(
@@ -278,8 +279,9 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
                             if whole_graph.launches - launches_before != 1:
                                 raise RuntimeError('V6.1 complete-frame path must issue one host graph launch')
                             cand = fcandidates if control else own
-                            pred = postprocess_candidates(materialize_static(cand), [g])[0]
-                            return int(inf['active_count'].item()), int(inf['executed_slots']), inf, own, pred
+                            materialize = materialize_static if control else materialize_candidates
+                            pred = postprocess_candidates(materialize(cand), [g])[0]
+                            return None, None, inf, own, pred
                         route_graph.replay()
                         active = int(route['active_count'].item())
                         chosen = next((b for b in BUCKETS if active <= b), None)
@@ -317,6 +319,9 @@ def main(model_class=Model, *, fixed_bucket_profile=False, configure=None, chann
                     else:
                         v6_ms, (active, chosen, info, own, pred) = synchronized_time(dev, v6_online)
                         full_ms, fpred = synchronized_time(dev, full_online)
+                    if whole is not None:
+                        active = int(info['active_count'].item())
+                        chosen = int(info['executed_slots'].item())
                     dropped = int(info['dropped'].item())
                     if dropped:
                         raise RuntimeError('online dispatch lost active tiles')
