@@ -1,0 +1,213 @@
+{
+  "scope": "CPU-only official VisDrone2019-DET train and val data admission",
+  "schema_version": 1,
+  "source_repository": "https://github.com/VisDrone/VisDrone-Dataset/blob/4364e8265275dfa44fd8f767b5180af58580194d/README.md",
+  "splits": {
+    "train": {
+      "archive": "train.zip",
+      "archive_bytes": 1549875511,
+      "archive_sha256": "86a77eba93137bfc16e4993860de9245b0675c0dba0d3ab98fb458699e256f84",
+      "official_zip_members_crc_verified": 12945,
+      "images": 6471,
+      "manifest": "train_manifest.json",
+      "manifest_sha256": "9a202cfd314834d9149938d724a35434ac97c13a2337921c147721b1840bd0a1",
+      "previous_stage1_member_pairs_reverified": 512,
+      "source_google_drive_url": "https://drive.google.com/file/d/1a2oHjcEcwXP8oUF95qiwrqzACb2YlUhn/view",
+      "image_size_histogram": {
+        "1344x756": 1,
+        "1360x765": 743,
+        "1389x1042": 1,
+        "1398x1048": 30,
+        "1400x1050": 2498,
+        "1400x788": 1299,
+        "1916x1078": 537,
+        "1920x1080": 339,
+        "2000x1500": 772,
+        "480x360": 1,
+        "960x540": 250
+      },
+      "objects_by_category": {
+        "1": 79337,
+        "2": 27059,
+        "3": 10480,
+        "4": 144866,
+        "5": 24956,
+        "6": 12875,
+        "7": 4812,
+        "8": 3246,
+        "9": 5926,
+        "10": 29647
+      },
+      "small_objects_by_category": {
+        "1": 65233,
+        "2": 23505,
+        "3": 7100,
+        "4": 69801,
+        "5": 10737,
+        "6": 3984,
+        "7": 2178,
+        "8": 1365,
+        "9": 1657,
+        "10": 21964
+      },
+      "source_ranges": {
+        "validated_range_total": 185,
+        "official_google_drive_ranges": 161,
+        "official_google_drive_bytes": 1348548919,
+        "trusted_mirror_ranges": [
+          [
+            1216348160,
+            1224736767
+          ],
+          [
+            1350565888,
+            1358954495
+          ],
+          [
+            1358954496,
+            1367343103
+          ],
+          [
+            1367343104,
+            1375731711
+          ],
+          [
+            1375731712,
+            1384120319
+          ],
+          [
+            1384120320,
+            1392508927
+          ],
+          [
+            1392508928,
+            1400897535
+          ],
+          [
+            1400897536,
+            1409286143
+          ],
+          [
+            1409286144,
+            1417674751
+          ],
+          [
+            1417674752,
+            1426063359
+          ],
+          [
+            1426063360,
+            1434451967
+          ],
+          [
+            1434451968,
+            1442840575
+          ],
+          [
+            1442840576,
+            1451229183
+          ],
+          [
+            1451229184,
+            1459617791
+          ],
+          [
+            1459617792,
+            1468006399
+          ],
+          [
+            1468006400,
+            1476395007
+          ],
+          [
+            1476395008,
+            1484783615
+          ],
+          [
+            1484783616,
+            1493172223
+          ],
+          [
+            1493172224,
+            1501560831
+          ],
+          [
+            1501560832,
+            1509949439
+          ],
+          [
+            1509949440,
+            1518338047
+          ],
+          [
+            1518338048,
+            1526726655
+          ],
+          [
+            1526726656,
+            1535115263
+          ],
+          [
+            1535115264,
+            1543503871
+          ]
+        ],
+        "trusted_mirror_url": "https://github.com/ultralytics/assets/releases/download/v0.0.0/VisDrone2019-DET-train.zip",
+        "trusted_mirror_length_bytes": 1549875511,
+        "trusted_mirror_release_asset_api": "https://api.github.com/repos/ultralytics/assets/releases/assets/178786188",
+        "trusted_mirror_release_published_digest": null,
+        "trusted_mirror_first_64k_sha256": "1d0873c3ca2cf9cfab38e424e44f84ae929ca9b25c5f5f2c16e2279cc7c594cb",
+        "trusted_mirror_central_directory_plus_eocd_sha256": "67df60aec5442ec098801fa2a43c20a1950b353ce9a8e697e030639c748610b3",
+        "author_central_directory_plus_eocd_sha256": "67df60aec5442ec098801fa2a43c20a1950b353ce9a8e697e030639c748610b3",
+        "disclosed_limit": "No full-archive SHA published by dataset author in checked release. SHA in this receipt is computed over the validated local archive."
+      }
+    },
+    "val": {
+      "archive": "val.zip",
+      "archive_bytes": 81638851,
+      "archive_sha256": "abeea063037e5d20398837deb11084e652402a34ddf4f207bdf541a6f2a35ef9",
+      "official_zip_members_crc_verified": 1100,
+      "images": 548,
+      "manifest": "val_manifest.json",
+      "manifest_sha256": "428dbde49475b7e5408c64ae1a395a78288a339e07eb066f76ef43661b7dd92e",
+      "previous_stage1_member_pairs_reverified": 548,
+      "source_google_drive_url": "https://drive.google.com/file/d/1bxK5zgLn0_L8x276eKkuYA_FzwCIjb59/view",
+      "image_size_histogram": {
+        "1360x765": 408,
+        "1920x1080": 19,
+        "960x540": 121
+      },
+      "objects_by_category": {
+        "1": 8844,
+        "2": 5125,
+        "3": 1287,
+        "4": 14064,
+        "5": 1975,
+        "6": 750,
+        "7": 1045,
+        "8": 532,
+        "9": 251,
+        "10": 4886
+      },
+      "small_objects_by_category": {
+        "1": 7746,
+        "2": 4631,
+        "3": 1053,
+        "4": 6902,
+        "5": 936,
+        "6": 289,
+        "7": 620,
+        "8": 305,
+        "9": 116,
+        "10": 3977
+      }
+    }
+  },
+  "train_validation_overlap": {
+    "id": [],
+    "image_sha256": []
+  },
+  "previous_stage1_assets_sha256": "70ed55a5734363d5a78fa67023e70627b7ed7f58dbfd28bad472d75e381ecfdd",
+  "small_box_protocol": "raw score positive and categories 1-10, positive extent and nonempty intersection with original image, clipped native xyxy area below 1024; original annotation bytes preserved",
+  "transport": "Transfer the two original ZIPs and the two JSON manifests under their existing filenames; no conversion, resizing or augmentation applied in the archive."
+}

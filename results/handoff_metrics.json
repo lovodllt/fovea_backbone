@@ -1,0 +1,175 @@
+{
+  "v60_distillation": {
+    "epoch": 24,
+    "step": 44376,
+    "train_loss": 0.966475268205007,
+    "val_loss": 0.9673231393098831,
+    "val_count": 5000,
+    "val_cosine_similarity_by_layer": [
+      0.8426023870706558,
+      0.6080795228481293,
+      0.5795042514801025
+    ]
+  },
+  "v60_det": {
+    "epoch": 24,
+    "images": 548,
+    "AP": 22.583076680557266,
+    "AP50": 45.6946639390159,
+    "AP_small": 17.875067984202143,
+    "per_class_fraction": {
+      "1": {
+        "AP": 0.2352394098861415,
+        "AP50": 0.565997404561369,
+        "AP_small": 0.21946251458993551,
+        "AP50_small": 0.5386954383898371,
+        "author_evalClass_weight": 520,
+        "valid_gt": 8803
+      },
+      "2": {
+        "AP": 0.1390154273095336,
+        "AP50": 0.3899720117163143,
+        "AP_small": 0.13933121963432266,
+        "AP50_small": 0.39213464493740136,
+        "author_evalClass_weight": 482,
+        "valid_gt": 5118
+      },
+      "3": {
+        "AP": 0.07476102402155689,
+        "AP50": 0.22058892263932817,
+        "AP_small": 0.058019602949172466,
+        "AP50_small": 0.1897586715076871,
+        "author_evalClass_weight": 364,
+        "valid_gt": 1278
+      },
+      "4": {
+        "AP": 0.5325069583928581,
+        "AP50": 0.8440710135926499,
+        "AP_small": 0.41012985686645764,
+        "AP50_small": 0.7516905804055533,
+        "author_evalClass_weight": 515,
+        "valid_gt": 13978
+      },
+      "5": {
+        "AP": 0.31054346896012347,
+        "AP50": 0.49429874621850434,
+        "AP_small": 0.17788192500189065,
+        "AP50_small": 0.326313914884681,
+        "author_evalClass_weight": 421,
+        "valid_gt": 1973
+      },
+      "6": {
+        "AP": 0.17440820177312397,
+        "AP50": 0.35369379763721215,
+        "AP_small": 0.12445247704645024,
+        "AP50_small": 0.2506862281480361,
+        "author_evalClass_weight": 265,
+        "valid_gt": 748
+      },
+      "7": {
+        "AP": 0.10695582662774372,
+        "AP50": 0.2366547142853055,
+        "AP_small": 0.08460528289853433,
+        "AP50_small": 0.19787576669704954,
+        "author_evalClass_weight": 337,
+        "valid_gt": 1044
+      },
+      "8": {
+        "AP": 0.0854403218726362,
+        "AP50": 0.15597731670355225,
+        "AP_small": 0.06449761219755398,
+        "AP50_small": 0.12341715421699728,
+        "author_evalClass_weight": 219,
+        "valid_gt": 528
+      },
+      "9": {
+        "AP": 0.3014567559618281,
+        "AP50": 0.5359966737011153,
+        "AP_small": 0.17946738257274364,
+        "AP50_small": 0.3466922406558447,
+        "author_evalClass_weight": 130,
+        "valid_gt": 247
+      },
+      "10": {
+        "AP": 0.1700401745531727,
+        "AP50": 0.46468158968059137,
+        "AP_small": 0.1664329073270297,
+        "AP50_small": 0.4654592663721917,
+        "author_evalClass_weight": 485,
+        "valid_gt": 4882
+      }
+    }
+  },
+  "v61_before_final_warm_patch": {
+    "hardware_branch_test": {
+      "passed": false,
+      "cases": [
+        {
+          "input_count": 0,
+          "route_count": 0,
+          "branch_tag": 0,
+          "expected_tag": 0,
+          "before": 0,
+          "expected": 1,
+          "actual": 1,
+          "passed": true
+        },
+        {
+          "input_count": 1,
+          "route_count": 1,
+          "branch_tag": 0,
+          "expected_tag": 1,
+          "before": 1,
+          "expected": 11,
+          "actual": 1,
+          "passed": false
+        },
+        {
+          "input_count": 3,
+          "route_count": 3,
+          "branch_tag": 0,
+          "expected_tag": 2,
+          "before": 1,
+          "expected": 111,
+          "actual": 1,
+          "passed": false
+        },
+        {
+          "input_count": 0,
+          "route_count": 0,
+          "branch_tag": 2,
+          "expected_tag": 0,
+          "before": 1,
+          "expected": 112,
+          "actual": 101,
+          "passed": false
+        },
+        {
+          "input_count": 4,
+          "route_count": 4,
+          "branch_tag": 2,
+          "expected_tag": 2,
+          "before": 101,
+          "expected": 212,
+          "actual": 101,
+          "passed": false
+        }
+      ],
+      "parent_launches": 5,
+      "host_graph_launches_per_replay": 1,
+      "torch": "2.9.1+cu128",
+      "torch_cuda": "12.8",
+      "gpu": "NVIDIA GeForce RTX 5090",
+      "library": "/data1/Data2Server/llt/runs/vid_firstday_20261208/v61/native/libv61_conditional_rdc.so"
+    },
+    "fp32_max_abs_by_section": {
+      "cold_deep": 0.0,
+      "warm_shallow": 3.516674041748047e-06,
+      "warm_deep": 6.794929504394531e-06,
+      "active_head": 9.5367431640625e-07,
+      "decoded_box": 1.52587890625e-05
+    },
+    "fp32_pass": false,
+    "fp64_pass": true
+  }
+}

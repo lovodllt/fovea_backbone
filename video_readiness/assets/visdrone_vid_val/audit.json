@@ -1,0 +1,26 @@
+{
+  "source_url": "https://huggingface.co/datasets/AndriiDemk/visDrone_copy/blob/1468f1aa5d6748ddf27c7514c4e25214ba2d0a50/VisDrone2019-VID-val.zip",
+  "revision": "1468f1aa5d6748ddf27c7514c4e25214ba2d0a50",
+  "provenance": "third-party mirror; author full archive not compared",
+  "archive_bytes": 1602397759,
+  "zip_members": 2863,
+  "all_uncompressed_bytes": 1640875379,
+  "jpeg_count": 2846,
+  "annotation_count": 7,
+  "annotation_bytes": 3496158,
+  "annotation_sha256": {
+    "VisDrone2019-VID-val/annotations/uav0000086_00000_v.txt": "3a6942ae4692f3e129a7b39539c653648d8bf57a77bc37a7a38ce16bb8fb1bcd",
+    "VisDrone2019-VID-val/annotations/uav0000117_02622_v.txt": "31658130cfc9a03b86c6cdb888d6655bff80917a872a72c49d9265a2370815c1",
+    "VisDrone2019-VID-val/annotations/uav0000137_00458_v.txt": "f055c20516df44a7092500e868830ac3a07f24e02f3241992ff211e3438887cc",
+    "VisDrone2019-VID-val/annotations/uav0000182_00000_v.txt": "d463eda76e1fb9eb5d94a6edc04df34e8723bb80206b28e99cd364e8616a3db4",
+    "VisDrone2019-VID-val/annotations/uav0000268_05773_v.txt": "0ec45408deafc855d4d1e06cddff24c002e7423f27ca28dedd0becedff978ec7",
+    "VisDrone2019-VID-val/annotations/uav0000305_00000_v.txt": "6414b5f6ab2e35cb20d04a226438b58f69bb89ece8561fb471a8fa1b687a5280",
+    "VisDrone2019-VID-val/annotations/uav0000339_00001_v.txt": "e7f17b7132ef3c08b1f4818f6931af8c76228f7c3b0958f3e974341c4bc53a2a"
+  },
+  "range_transfer_bytes": 1007836,
+  "det_train_count": 6471,
+  "det_train_has_size_crc_fields": false,
+  "size_crc_candidates": [],
+  "sample_sha_checked": 42,
+  "sample_sha_exact_matches": []
+}
