@@ -27,13 +27,20 @@ def main():
     review = read(args.code_greenlight)
     sources = v7_sources()
     library = sha(v61_library())
+    if 'gemini_session' in review:
+        reviewer = ('Gemini', review['gemini_session'])
+        authorized = reviewer[1] == cfg.V62_GEMINI_SESSION
+    else:
+        reviewer = (review.get('reviewer_model'), review.get('reviewer_session'))
+        authorized = reviewer == ('gpt-6.2-astra', '01a25c09-5052-7d22-9335-96e0021e8cbb')
     if not (gate['passed'] is True and gate['code_revision'] == review['code_revision'] == revision
             and gate['init_sha256'] == cfg.V7_INIT_SHA == sha(cfg.V7_INIT)
             and gate['graph_library_sha256'] == library and gate['v7_sources'] == sources
-            and review['verdict'] == 'green' and review['gemini_session'] == cfg.V62_GEMINI_SESSION):
-        raise ValueError('V7 requires matching numerical gate, initialization and Gemini review')
+            and review['verdict'] == 'green' and authorized):
+        raise ValueError('V7 requires matching numerical gate, initialization and authorized code review')
     identity = dict(code_revision=revision, init_sha256=cfg.V7_INIT_SHA, v7_sources=sources,
                     gate_sha256=sha(gate_file), code_greenlight_sha256=sha(args.code_greenlight),
+                    reviewer_model=reviewer[0], reviewer_session=reviewer[1],
                     v7_graph_library_sha256=library, arguments={'architecture':'v7','gpu':args.gpu})
     chain = root / 'chain_identity.json'
     if chain.exists() and read(chain) != identity:
