@@ -18,11 +18,9 @@ from torch.nn.parallel import DistributedDataParallel
 
 import project_config as cfg
 from stage1b.data import file_sha256
-from stage1b.fast.runner import atomic_json, save_atomic, state_sha
 from v3.data import NativeData
-from v3.runner import validate
 from .v62_loss import detection_loss
-from .v7_data import Clips, epoch_groups, loader, localized, prepare
+from .v7_data import Clips, Replay, epoch_groups, loader, localized, mixed_plan, prepare
 
 
 def load_initial(model, initial):
@@ -69,6 +67,7 @@ def gradient_check(initial, vid, output, hw, device="cpu"):
                     archive.extract(member, tmp)
             return gradient_check(initial, Path(tmp) / root, output, hw, device)
 
+    from stage1b.fast.runner import atomic_json
     from .v7_model import Model
 
     torch.manual_seed(cfg.SEED)
@@ -141,12 +140,15 @@ def schedule(vid, det, effective, epoch):
 
 
 def train_epoch(ddp, optimizer, ema, vid, det, args, rank, device, epoch, update, started):
+    from stage1b.fast.runner import atomic_json
+
     world = dist.get_world_size()
     groups = schedule(vid, det, args.effective, epoch)
     plans = [list(localized(source, rank, world, args.microbatch)) for source in groups]
-    readers = [iter(loader(dataset, [item[0] for item in plan], args.workers, True))
-               for dataset, plan in zip((vid, det), plans, strict=True)]
-    plan_iter = list(map(iter, plans))
+    interleaved = list(mixed_plan(plans))
+    indices = [[(source, index) for index in batch[0]] for source, batch in interleaved]
+    reader = iter(loader(Replay(vid, det), indices, args.workers, True))
+    plan_iter = iter(interleaved)
     sums = torch.zeros(2, device=device)
     counts = [0, 0]
     params = list(ddp.module.model.parameters())
@@ -158,8 +160,10 @@ def train_epoch(ddp, optimizer, ema, vid, det, args, rank, device, epoch, update
         for source, global_ids in enumerate(source_groups):
             optimizer.zero_grad(set_to_none=True)
             while True:
-                rows = next(readers[source])
-                _, count, sync = next(plan_iter[source])
+                rows = next(reader)
+                planned_source, (_, count, sync) = next(plan_iter)
+                if source != planned_source:
+                    raise RuntimeError('Ordered worker batches do not match the mixed step plan')
                 cold, warm = prepare(rows, cfg.DET_HW, device, epoch, source == 0)
                 with nullcontext() if sync else ddp.no_sync():
                     with torch.autocast('cuda', dtype=torch.bfloat16):
@@ -195,6 +199,9 @@ def train_epoch(ddp, optimizer, ema, vid, det, args, rank, device, epoch, update
 
 
 def score_and_choose(ema, val, args, epoch, update, identity):
+    from stage1b.fast.runner import atomic_json, save_atomic
+    from v3.runner import validate
+
     validate(ema, val, SimpleNamespace(arm='full_high', hw=cfg.DET_HW,
              device=next(ema.parameters()).device, out=args.out), epoch, identity)
     metric_file = args.out / f'metrics_e{epoch:03}.json'
@@ -211,6 +218,7 @@ def score_and_choose(ema, val, args, epoch, update, identity):
 
 
 def train(args, rank, device):
+    from stage1b.fast.runner import atomic_json, save_atomic, state_sha
     from .modern_checkpoint import v7_sources
     from .v7_model import Model
 
@@ -315,7 +323,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--effective', type=int, choices=(8, 16), default=16)
     parser.add_argument('--microbatch', type=int, choices=(1, 2, 4), default=4)
-    parser.add_argument('--workers', type=int, default=2)
+    parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--code-revision')
     parser.add_argument('--probe-seconds', type=float, default=cfg.PROBE_SECONDS)
     parser.add_argument('--cpu-hw', type=int, nargs=2, default=cfg.DET_HW)
@@ -347,7 +355,8 @@ def main():
             parser.error('Expected one valid allocator cap per GPU')
         torch.cuda.set_per_process_memory_fraction(fractions[local], device)
     torch.manual_seed(cfg.SEED)
-    torch.backends.cudnn.benchmark = True
+    # The exact warm active count varies per frame; avoid retuning cuDNN for every new shape.
+    torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.allow_tf32 = True
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.set_num_threads(1)

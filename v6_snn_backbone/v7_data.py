@@ -10,6 +10,7 @@ from torch.utils.data import DataLoader
 
 from project_config import SEED, V62_CROP, V62_ZOOM
 from stage1.data import parse_annotations
+from stage1b.fast.data import Batch as FrameBatch
 from v3.data import make_batch
 
 
@@ -47,7 +48,7 @@ class Clips:
         entries = parse_annotations(self.annotations[name][frame], w, h)
         valid = [entry for entry in entries if not entry.ignore]
         boxes = torch.tensor([entry.xyxy for entry in valid], dtype=torch.float32).reshape(-1, 4)
-        return torch.from_numpy(pixels), {
+        return pixels, {
             'id': clip_id,
             'row_index': index,
             'original_hw': (h, w),
@@ -68,8 +69,65 @@ class Clips:
         return first, second
 
 
+def as_array(value):
+    return value.numpy() if isinstance(value, torch.Tensor) else value
+
+
+class Frames(FrameBatch):
+    def __init__(self, rows):
+        super().__init__([(as_array(rgb), {key: as_array(value) for key, value in target.items()})
+                          for rgb, target in rows])
+
+    def __iter__(self):
+        for rgb, target in super().__iter__():
+            yield rgb, {key: torch.from_numpy(value) if isinstance(value, np.ndarray) else value
+                        for key, value in target.items()}
+
+
+class Batch:
+    """Keep RGB and annotations off torch multiprocessing shared storage."""
+    def __init__(self, rows):
+        self.temporal = not isinstance(rows[0][1], dict)
+        self.frames = ([Frames(side) for side in zip(*rows, strict=True)] if self.temporal
+                       else [Frames(rows)])
+
+    def pin_memory(self):
+        for side in self.frames:
+            side.pin_memory()
+        return self
+
+    def __iter__(self):
+        return zip(*self.frames, strict=True) if self.temporal else iter(self.frames[0])
+
+    def __len__(self):
+        return len(self.frames[0])
+
+
 def collate(rows):
-    return [(torch.as_tensor(rgb), target) for rgb, target in rows] if isinstance(rows[0][1], dict) else rows
+    return Batch(rows)
+
+
+class Replay:
+    def __init__(self, vid, det):
+        self.datasets = (vid, det)
+
+    def __getitem__(self, key):
+        source, index = key
+        return self.datasets[source][index]
+
+
+def mixed_plan(plans):
+    """Interleave whole effective groups while retaining each group's accumulation order."""
+    sources = [iter(plan) for plan in plans]
+    for batch in sources[0]:
+        yield 0, batch
+        while not batch[2]:
+            batch = next(sources[0])
+            yield 0, batch
+        for batch in sources[1]:
+            yield 1, batch
+            if batch[2]:
+                break
 
 
 def loader(dataset, groups, workers, pin):
