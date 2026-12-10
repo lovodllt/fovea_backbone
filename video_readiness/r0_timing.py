@@ -9,7 +9,7 @@ from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 
-import numpy as np
+from video_readiness.day1_diagnostics import analyze_latency
 
 
 def install_stage_tap(stack, runner, output):
@@ -108,7 +108,7 @@ def latency_rows(run, run_id, deadline_ms, timing_scope):
                     "state_startup": mode == "event" and first,
                     "cold_model_path": row["cold"],
                     "total_ms": row["elapsed_ms"],
-                    "stages_ms": row.get("stages_ms"),
+                    "stages_ms": row.get("stages_ms") or {},
                     "active_tiles": row["active"],
                     "dropped_tiles": row["dropped"],
                     "timing_scope": timing_scope,
@@ -123,7 +123,7 @@ def latency_rows(run, run_id, deadline_ms, timing_scope):
                         "state_startup": False,
                         "cold_model_path": True,
                         "total_ms": row["full_high_ms"],
-                        "stages_ms": row.get("full_high_stages_ms"),
+                        "stages_ms": row.get("full_high_stages_ms") or {},
                         "active_tiles": None,
                         "dropped_tiles": None,
                     }
@@ -131,28 +131,22 @@ def latency_rows(run, run_id, deadline_ms, timing_scope):
             raise ValueError(f"{mode} timing does not cover the declared sequences")
 
 
-def summarize(rows, deadline_ms):
-    groups = defaultdict(list)
-    for row in rows:
-        mode, total = row["mode"], row["total_ms"]
-        if not math.isfinite(total) or total < 0:
-            raise ValueError(f"Invalid total_ms for {mode}: {total}")
-        groups[mode, "all"].append(total)
-        groups[mode, "first_frame" if row["startup"] else "subsequent"].append(total)
-        if mode == "event" and not row["startup"]:
-            groups[mode, "fallback" if row["fallback"] else "no_fallback"].append(total)
-    for (mode, group), values in groups.items():
-        p50, p95, p99 = np.percentile(values, (50, 95, 99))
-        yield {
-            "mode": mode,
-            "group": group,
-            "frames": len(values),
-            "p50_ms": p50,
-            "p95_ms": p95,
-            "p99_ms": p99,
-            "over_deadline": sum(value > deadline_ms for value in values),
-            "deadline_ms": deadline_ms,
-        }
+def summary_rows(report):
+    for group in report["groups"]:
+        mode = group["group"]["mode"]
+        for name, stratum in group["strata"].items():
+            values = stratum["total_ms"]
+            if values["count"]:
+                yield {
+                    "mode": mode,
+                    "group": name,
+                    "frames": values["count"],
+                    "p50_ms": values["p50_ms"],
+                    "p95_ms": values["p95_ms"],
+                    "p99_ms": values["p99_ms"],
+                    "over_deadline": values["over_deadline_count"],
+                    "deadline_ms": values["deadline_ms"],
+                }
 
 
 def main():
@@ -166,11 +160,15 @@ def main():
     if not math.isfinite(args.deadline_ms) or args.deadline_ms <= 0:
         parser.error("deadline must be finite and positive")
     rows = list(latency_rows(args.run, args.run_id, args.deadline_ms, args.scope))
-    summary = list(summarize(rows, args.deadline_ms))
     args.output.mkdir(parents=True, exist_ok=True)
-    with (args.output / "latency.jsonl").open("x") as target:
+    ledger = args.output / "latency.jsonl"
+    with ledger.open("x") as target:
         for row in rows:
             target.write(json.dumps(row, allow_nan=False) + "\n")
+    report = analyze_latency(ledger, args.deadline_ms)
+    with (args.output / "latency_report.json").open("x") as target:
+        target.write(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    summary = list(summary_rows(report))
     with (args.output / "latency_summary.csv").open("x", newline="") as target:
         writer = csv.DictWriter(target, fieldnames=summary[0])
         writer.writeheader()
