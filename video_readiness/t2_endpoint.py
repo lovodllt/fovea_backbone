@@ -364,8 +364,16 @@ def main():
     with torch.inference_mode(),torch.autocast("cuda",dtype=torch.bfloat16):
         if args.scope != "det":
             report["vid"] = predict_vid(args,base,models,device)
+            if frozen_hashes(base,models)!=before:
+                raise RuntimeError("Immutable endpoint tensors changed during VID evaluation")
+            report.update(status="vid_complete", vid_weights_unchanged=True, runtime_state_sha256=before)
+            atomic_json(args.output/"manifest.json",report)
         if args.scope != "vid":
             report["det"] = predict_det(args,base,models,device)
+            if frozen_hashes(base,models)!=before:
+                raise RuntimeError("Immutable endpoint tensors changed during DET evaluation")
+            report.update(status="det_complete", det_weights_unchanged=True, runtime_state_sha256=before)
+            atomic_json(args.output/"manifest.json",report)
     if args.scope != "vid":
         gradient = cross_frame_gradient(args.train_vid, models, device)
         atomic_json(args.output/"cross_frame_gradient.json", gradient)
