@@ -1,0 +1,173 @@
+{
+  "selection": "center frame in each of four equal frame index bins, no model scores",
+  "frames": [
+    {
+      "sequence": "uav0000086_00000_v",
+      "frame": 59,
+      "path": "sequences/uav0000086_00000_v/0000059.jpg",
+      "jpeg_sha256": "74e705428b3cda0002a865841852b4d4461e66a5262cb6e69de26dfeae5c5260"
+    },
+    {
+      "sequence": "uav0000086_00000_v",
+      "frame": 175,
+      "path": "sequences/uav0000086_00000_v/0000175.jpg",
+      "jpeg_sha256": "617315d1990bbba1a2584b08c8373a4b3becb68fb9bed68cc9cd3e512035e5dc"
+    },
+    {
+      "sequence": "uav0000086_00000_v",
+      "frame": 291,
+      "path": "sequences/uav0000086_00000_v/0000291.jpg",
+      "jpeg_sha256": "3f9ee20f61324c2cff451523c2652e1f773a27b5671cbe7777178cbcf9c2979f"
+    },
+    {
+      "sequence": "uav0000086_00000_v",
+      "frame": 407,
+      "path": "sequences/uav0000086_00000_v/0000407.jpg",
+      "jpeg_sha256": "ce2cfa27e75cec73f70cfbe92451a81cf855753d99bd1e0bd43a95647f10ce6f"
+    },
+    {
+      "sequence": "uav0000117_02622_v",
+      "frame": 44,
+      "path": "sequences/uav0000117_02622_v/0000044.jpg",
+      "jpeg_sha256": "ee353fa3a1a753612d603681b8cfc1992b03e80070991ebd5dc51754c1258fc2"
+    },
+    {
+      "sequence": "uav0000117_02622_v",
+      "frame": 131,
+      "path": "sequences/uav0000117_02622_v/0000131.jpg",
+      "jpeg_sha256": "dfcef6cd07c927bdbf2c47378b059b24fa3ecea90709cc447c8e7a0b34d5a4cc"
+    },
+    {
+      "sequence": "uav0000117_02622_v",
+      "frame": 219,
+      "path": "sequences/uav0000117_02622_v/0000219.jpg",
+      "jpeg_sha256": "0685ac9bbbf5febfa0282d11d0fc40f7a61cb7f5af2f634dc8c484a9b59e51f0"
+    },
+    {
+      "sequence": "uav0000117_02622_v",
+      "frame": 306,
+      "path": "sequences/uav0000117_02622_v/0000306.jpg",
+      "jpeg_sha256": "69ab78cbc8661a14d683a58b6fb2308c6edd72a5f9c7e3d305c408a5ed9fc1c7"
+    },
+    {
+      "sequence": "uav0000137_00458_v",
+      "frame": 30,
+      "path": "sequences/uav0000137_00458_v/0000030.jpg",
+      "jpeg_sha256": "39dabed7fd54163918f00cb2e46780ac5d3c25ce88e970cc03412eebffe98094"
+    },
+    {
+      "sequence": "uav0000137_00458_v",
+      "frame": 88,
+      "path": "sequences/uav0000137_00458_v/0000088.jpg",
+      "jpeg_sha256": "ce5f50fecabc9fcc842b50ce9cafa8b9ce11e6c6d2e38ad56ab93808a2fa527f"
+    },
+    {
+      "sequence": "uav0000137_00458_v",
+      "frame": 146,
+      "path": "sequences/uav0000137_00458_v/0000146.jpg",
+      "jpeg_sha256": "407945bce16fc667755e67d9a8d71d639590d0f880d2b7e31a4745273a1b07fc"
+    },
+    {
+      "sequence": "uav0000137_00458_v",
+      "frame": 204,
+      "path": "sequences/uav0000137_00458_v/0000204.jpg",
+      "jpeg_sha256": "5f0e8332986b48e143b69a8fdd0d4d5121f959facc5ca8c8e87d4d76dd3c3d13"
+    },
+    {
+      "sequence": "uav0000182_00000_v",
+      "frame": 46,
+      "path": "sequences/uav0000182_00000_v/0000046.jpg",
+      "jpeg_sha256": "48f62fd318372d1e47fa3beabdbe88002bc4dd22442d7c7d3aa41e67d2d39bcb"
+    },
+    {
+      "sequence": "uav0000182_00000_v",
+      "frame": 137,
+      "path": "sequences/uav0000182_00000_v/0000137.jpg",
+      "jpeg_sha256": "9de9595d115c3dd28f78fb29c06a6b93fcecbc5682d20658d37d22cceb63aa05"
+    },
+    {
+      "sequence": "uav0000182_00000_v",
+      "frame": 227,
+      "path": "sequences/uav0000182_00000_v/0000227.jpg",
+      "jpeg_sha256": "860b64017ba09c5c90f07c677e3b94a8aace3ca2d891fff03e4a5b7b5e64a5b7"
+    },
+    {
+      "sequence": "uav0000182_00000_v",
+      "frame": 318,
+      "path": "sequences/uav0000182_00000_v/0000318.jpg",
+      "jpeg_sha256": "0cdb11f746bbc815ecb187a9c9cf891fbb94e49bff5526391e72974948836e76"
+    },
+    {
+      "sequence": "uav0000268_05773_v",
+      "frame": 123,
+      "path": "sequences/uav0000268_05773_v/0000123.jpg",
+      "jpeg_sha256": "1201f440240364991343bf9c00fe9fd6ecc44b9b28b0b5108e19b360e8be944c"
+    },
+    {
+      "sequence": "uav0000268_05773_v",
+      "frame": 367,
+      "path": "sequences/uav0000268_05773_v/0000367.jpg",
+      "jpeg_sha256": "927558452a8bc839c478d4677d139b9ca9e477fe7d591bca935f54e57ebd350c"
+    },
+    {
+      "sequence": "uav0000268_05773_v",
+      "frame": 612,
+      "path": "sequences/uav0000268_05773_v/0000612.jpg",
+      "jpeg_sha256": "54a9e9404479a2bd306e1bd7fd8efc779a45173e1524006599910ee0062350a8"
+    },
+    {
+      "sequence": "uav0000268_05773_v",
+      "frame": 856,
+      "path": "sequences/uav0000268_05773_v/0000856.jpg",
+      "jpeg_sha256": "e971eadaf3e242474f2fadaa28d29798fa1b4d7c041cd7057145dec2d3b8d102"
+    },
+    {
+      "sequence": "uav0000305_00000_v",
+      "frame": 24,
+      "path": "sequences/uav0000305_00000_v/0000024.jpg",
+      "jpeg_sha256": "9d2c9d7f7f3bba21caf198987c8f898b62a0240c65b9778552fe7dcba7b8b252"
+    },
+    {
+      "sequence": "uav0000305_00000_v",
+      "frame": 70,
+      "path": "sequences/uav0000305_00000_v/0000070.jpg",
+      "jpeg_sha256": "401b0ca7fcca8eceb78e83b450658cfb7c060a099513c2f2773af91c57f7ee0c"
+    },
+    {
+      "sequence": "uav0000305_00000_v",
+      "frame": 116,
+      "path": "sequences/uav0000305_00000_v/0000116.jpg",
+      "jpeg_sha256": "efae01534150db121eb1994174bb668798be29d58e20399d53c5a2d19361b312"
+    },
+    {
+      "sequence": "uav0000305_00000_v",
+      "frame": 162,
+      "path": "sequences/uav0000305_00000_v/0000162.jpg",
+      "jpeg_sha256": "af2f79efdaf68778f2b45a0a1a6e55ca03bc015f2a879a62e0033c09377968a1"
+    },
+    {
+      "sequence": "uav0000339_00001_v",
+      "frame": 35,
+      "path": "sequences/uav0000339_00001_v/0000035.jpg",
+      "jpeg_sha256": "845646b1b903ce67006027e6ad913d0eb828182c9b0f3ba2beaf59756e852ed8"
+    },
+    {
+      "sequence": "uav0000339_00001_v",
+      "frame": 104,
+      "path": "sequences/uav0000339_00001_v/0000104.jpg",
+      "jpeg_sha256": "c0d251f4e4cb0f846d67f788e31e90d5ddd4a5091fc9519577aac448bfe015df"
+    },
+    {
+      "sequence": "uav0000339_00001_v",
+      "frame": 172,
+      "path": "sequences/uav0000339_00001_v/0000172.jpg",
+      "jpeg_sha256": "df0e9aa5d120b716181592d3fee0e7e600ac3974d96e3967ecd82760a4afd4b7"
+    },
+    {
+      "sequence": "uav0000339_00001_v",
+      "frame": 241,
+      "path": "sequences/uav0000339_00001_v/0000241.jpg",
+      "jpeg_sha256": "eb7bd674156086c280e7d2f31fc9ffbfd0a31e4fba95c6b1c6f9b1d8f82775a1"
+    }
+  ]
+}

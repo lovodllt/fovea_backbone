@@ -29,6 +29,7 @@ def main():
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--ap-only", action="store_true")
     p.add_argument("--fast-integral", action="store_true")
+    p.add_argument("--per-sequence", action="store_true")
     a = p.parse_args()
     if a.output.exists():
         raise FileExistsError(a.output)
@@ -64,7 +65,8 @@ def main():
         def run_class(c):
             out = tmp / f"class_{c}.mat"
             command(
-                f"addpath({quote(HERE)}); addpath({quote(author)}); vid_class_score({quote(shared)},{c},{quote(out)},{int(a.ap_only)});"
+                f"addpath({quote(HERE)}); addpath({quote(author)}); "
+                f"vid_class_score({quote(shared)},{c},{quote(out)},{int(a.ap_only)},{int(a.per_sequence)});"
             )
             return loadmat(out)
 
@@ -92,6 +94,20 @@ def main():
         if a.ap_only:
             for key in ("AR1", "AR10", "AR100"):
                 result.pop(key)
+        if a.per_sequence:
+            names = sorted(path.stem for path in (a.data / "annotations").glob("*.txt"))
+            seq_ap = sum(value["seq_ap"] for value in results)
+            seq_weights = sum(value["seq_weight"].reshape(-1) for value in results)
+            if len(names) != len(seq_weights) or sum(seq_weights) != den:
+                raise ValueError("Author sequence weights differ from the pooled scoring setup")
+            result["per_sequence"] = {
+                name: (
+                    {"AP": float(row.mean() / weight), "AP50": float(row[0] / weight),
+                     "AP75": float(row[5] / weight)}
+                    if weight else {"AP": None, "AP50": None, "AP75": None}
+                )
+                for name, row, weight in zip(names, seq_ap, seq_weights, strict=True)
+            }
         result["author_commit"] = (author / "COMMIT").read_text().strip()
         result["predictions_sha256"] = {
             p.name: hashlib.sha256(p.read_bytes()).hexdigest()
