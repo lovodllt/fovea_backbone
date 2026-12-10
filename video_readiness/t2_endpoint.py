@@ -207,7 +207,7 @@ def predict_vid(args, base, models, device):
     with (args.output/"level_rows.jsonl").open("x") as audit_log:
         completed_prefix, seen, prefix_audit_sha = resume_prefix(
             args,sequences,selected,predictions,aggregate,audit_log,first_equal)
-        completed = sum(len(frames) for sequence,frames in sequences if sequence in completed_prefix)
+        processed = sum(len(frames) for sequence,frames in sequences if sequence in completed_prefix)
         for sequence, frames in sequences:
             if sequence in completed_prefix:
                 continue
