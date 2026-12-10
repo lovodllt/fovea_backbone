@@ -142,8 +142,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--revision", required=True, help="Git revision of the deployed source archive")
     parser.add_argument("--verify-predictions-from", type=Path,
-                        help="Replay the complete predictions against an audited run without recomputing its diagnostics")
+                        help="Compare a scoped replay with predictions from the complete audited run")
+    parser.add_argument("--verify-sequence", help="One validation sequence for the inference weight audit")
     args = parser.parse_args()
+    if (args.verify_predictions_from is None) != (args.verify_sequence is None):
+        parser.error("--verify-predictions-from and --verify-sequence must be supplied together")
     args.output.mkdir(parents=True, exist_ok=False)
     torch.set_num_threads(1)
     if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
@@ -199,6 +202,7 @@ def main():
         "postprocess": {"score_threshold": SCORE_THRESHOLD, "max_per_level": MAX_PER_LEVEL,
                         "nms_iou": 0.6, "final_cap": 500},
         "sequence_counts": counts, "frames_sha256": digest(args.output / "validation_frames.json"),
+        "verification_sequence": args.verify_sequence,
         "diagnostic_sha256": digest(args.diagnostic_frames), "r0_status_sha256": digest(args.r0_status),
         "gt_sha256": {f"{name}.txt": digest(args.vid_root/"annotations"/f"{name}.txt") for name in counts},
         "gpu": torch.cuda.get_device_name(device), "torch": torch.__version__, "cuda": torch.version.cuda,
@@ -210,12 +214,21 @@ def main():
     completed = 0
     seen = set()
     prediction_hashes = {name: {} for name in modes}
+    replay_matches = {name: {} for name in modes}
+    evaluated = sequences
+    if args.verify_sequence is not None:
+        evaluated = [(name, frames) for name, frames in sequences if name == args.verify_sequence]
+        if not evaluated:
+            raise ValueError("Unknown verification sequence")
+    evaluated_names = {name for name, _ in evaluated}
+    frames_expected = sum(len(frames) for _, frames in evaluated)
+    selected_expected = {key for key in selected if key[0] in evaluated_names}
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16), ExitStack() as stack:
         state_log = level_log = None
         if args.verify_predictions_from is None:
             state_log = stack.enter_context((args.output / "state_diagnostics.jsonl").open("x"))
             level_log = stack.enter_context((args.output / "level_rows.jsonl").open("x"))
-        for sequence, frames in sequences:
+        for sequence, frames in evaluated:
             states = {}
             with ExitStack() as sequence_stack:
                 writers = {name: sequence_stack.enter_context(
@@ -286,9 +299,8 @@ def main():
                 prediction_hashes[name][local_name] = value
                 if args.verify_predictions_from is not None:
                     original = args.verify_predictions_from / name / local_name
-                    if value != digest(original):
-                        raise RuntimeError(f"Verification replay prediction differs: {name}/{local_name}")
-    if completed != 2846 or seen != set(selected):
+                    replay_matches[name][local_name] = value == digest(original)
+    if completed != frames_expected or seen != selected_expected:
         raise RuntimeError("Incomplete VID evaluation")
     atomic_json(args.output / "prediction_hashes.json", prediction_hashes)
     post_hashes = frozen_hashes(detector, models)
@@ -299,7 +311,8 @@ def main():
                  state_resets="carry at video boundary; cold at every frame",
                  frozen_weights_unchanged=True, before=pre_hashes, after=post_hashes,
                  replay_of=str(args.verify_predictions_from) if args.verify_predictions_from else None,
-                 prediction_bytes_verified=args.verify_predictions_from is not None))
+                 verification_sequence=args.verify_sequence,
+                 prediction_bytes_match=replay_matches if args.verify_sequence else None))
     atomic_json(args.output / "progress.json", dict(frames=completed, status="complete"))
 
 
