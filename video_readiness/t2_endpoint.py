@@ -147,6 +147,47 @@ def audit_update(event, value, row):
         row["correction_over_p5"] = float(delta / p5.clamp_min(1e-12))
 
 
+def resume_prefix(args, sequences, selected, predictions, aggregate, audit_log, first_equal):
+    if args.resume_vid is None:
+        return set(), set(), None
+    prefix = set()
+    for name, frames in sequences:
+        if name == args.resume_before:
+            break
+        prefix.add(name)
+        valid = {frame for frame, _ in frames}
+        for mode in MODES:
+            source = args.resume_vid/"predictions"/mode/f"{name}.txt"
+            with source.open() as lines:
+                observed = {int(line.split(",", 1)[0]) for line in lines if line.strip()}
+            if not observed or not observed <= valid:
+                raise ValueError(f"Invalid prediction file in the completed prefix: {source}")
+            shutil.copyfile(source,predictions/mode/source.name)
+        # Every frame of this sequence was written after the old first-frame guard passed.
+        first_equal[name] = 0.0
+    else:
+        raise ValueError("Unknown first unfinished VID sequence")
+    if not prefix:
+        raise ValueError("No completed sequences to recover")
+    seen = set()
+    source = args.resume_vid/"level_rows.jsonl"
+    with source.open() as rows:
+        for line in rows:
+            row = json.loads(line)
+            if row["sequence_id"] in prefix:
+                key = (row["sequence_id"],row["frame_id"],row["mode"])
+                if key in seen:
+                    raise ValueError(f"Duplicate audit row in the completed prefix: {key}")
+                seen.add(key)
+                add_audit(aggregate[row["mode"]],row)
+                audit_log.write(line)
+    inherited = {(seq,frame) for seq,frame in selected if seq in prefix}
+    expected = {(seq,frame,mode) for seq,frame in inherited for mode in (BASE,*MODES)}
+    if seen != expected:
+        raise ValueError("The saved prefix is missing selected-frame diagnostics")
+    return prefix, inherited, digest(source)
+
+
 def predict_vid(args, base, models, device):
     sequences, selected, author = plan_vid(args)
     predictions = args.output/"predictions"
@@ -160,10 +201,16 @@ def predict_vid(args, base, models, device):
     seen = set()
     processed = 0
     first_equal = {}
-    frame_manifest = []
+    frame_manifest = [[sequence, frame, str(path.relative_to(args.vid_root))]
+                      for sequence, frames in sequences for frame,path in frames]
     updates = []
     with (args.output/"level_rows.jsonl").open("x") as audit_log:
+        completed_prefix, seen, prefix_audit_sha = resume_prefix(
+            args,sequences,selected,predictions,aggregate,audit_log,first_equal)
+        completed = sum(len(frames) for sequence,frames in sequences if sequence in completed_prefix)
         for sequence, frames in sequences:
+            if sequence in completed_prefix:
+                continue
             state = None
             with ExitStack() as stack:
                 files = {mode:stack.enter_context((predictions/mode/f"{sequence}.txt").open("x"))
@@ -172,22 +219,28 @@ def predict_vid(args, base, models, device):
                     image, rect, geometry = sample_geometry(path,DET_HW,device)
                     if tuple(geometry.padded_hw) != PADDED:
                         raise RuntimeError("VID padded geometry differs from the R0 contract")
-                    frame_manifest.append([sequence,frame,str(path.relative_to(args.vid_root))])
                     visual = models["single"].encode_visual(image,rect)
                     selected_frame = (sequence,frame) in selected
                     raw = {}
                     for mode, adapter, prior in (
                         ("t2_single", models["single"], None),
-                        ("t2_carry_r4", models["state"], state),
                         ("t2_cold_r4", models["state"], None),
+                        ("t2_carry_r4", models["state"], state),
                     ):
                         data = dict(mode=mode, sequence=sequence, frame=frame)
 
                         def observe(event, value):
                             audit_update(event, value, data)
 
-                        raw[mode], updated = adapter.from_visual(
-                            visual, rect, prior, audit=observe if selected_frame else None)
+                        if index == 0 and mode == "t2_carry_r4":
+                            # Both modes start with the same empty state. Reuse
+                            # the cold computation and carry only its hidden state.
+                            raw[mode], updated = raw["t2_cold_r4"], initial
+                        else:
+                            raw[mode], updated = adapter.from_visual(
+                                visual, rect, prior, audit=observe if selected_frame else None)
+                            if index == 0 and mode == "t2_cold_r4":
+                                initial = updated
                         if mode == "t2_carry_r4":
                             state = updated
                         if selected_frame:
@@ -232,6 +285,8 @@ def predict_vid(args, base, models, device):
     return dict(frames=processed, sequence_counts={s:len(f) for s,f in sequences},
                 diagnostic_frames=len(seen), first_frame_max_abs=first_equal, predictions_sha256=hashes,
                 gt_sha256=author["gt_sha256"], author_commit=AUTHOR,
+                recovered_sequences=[s for s,_ in sequences if s in completed_prefix],
+                prefix_audit_sha256=prefix_audit_sha, state_diagnostic_frames=len(updates)//3,
                 reused_e10_author_sha256=digest(args.e10_author) if args.reuse_e10 else None)
 
 
@@ -325,11 +380,15 @@ def main():
     p.add_argument("--vid-root",type=Path,default=VID_VAL)
     p.add_argument("--det-root",type=Path,default=DET)
     p.add_argument("--train-vid",type=Path,default=VID_TRAIN)
+    p.add_argument("--resume-vid",type=Path,help="Read-only endpoint work directory with completed earlier sequences")
+    p.add_argument("--resume-before",help="First unfinished sequence in the original author order")
     args = p.parse_args()
     if args.scope != "det" and not (args.diagnostic_frames and args.e10_author):
         p.error("VID requires --diagnostic-frames and --e10-author")
     if args.scope == "det" and args.reuse_e10:
         p.error("Reusing E10 VID predictions requires the VID scope")
+    if (args.resume_vid is None) != (args.resume_before is None) or (args.resume_vid and args.scope=="det"):
+        p.error("Provide both resume flags with a VID evaluation scope")
     if not torch.cuda.is_available() or torch.cuda.device_count()!=1:
         raise ValueError("Expose one GPU")
     device = torch.device("cuda:0")
@@ -354,6 +413,13 @@ def main():
     before = frozen_hashes(base,models)
     if before[BASE] != E10_STATE:
         raise RuntimeError("E10 tensors changed during runtime preparation")
+    if args.resume_vid:
+        original = read(args.resume_vid/"manifest.json")
+        same_recipe = (original["endpoints"] == identities and original["e10_state_sha256"] == E10_STATE
+                       and original["visible_hw"] == list(DET_HW) and original["padded_hw"] == list(PADDED)
+                       and original["gpu"] == gpu and original["precision"] == "BF16 autocast")
+        if not same_recipe:
+            raise ValueError("The earlier predictions belong to a different endpoint evaluation")
     args.output.mkdir(parents=True,exist_ok=False)
     report = dict(status="running", source_revision=args.revision, script_sha256=digest(Path(__file__)),
                   gpu=gpu, torch=torch.__version__, cuda=torch.version.cuda, precision="BF16 autocast",
