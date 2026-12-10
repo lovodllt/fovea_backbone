@@ -75,6 +75,22 @@ def dense_head(detector, visual, rect):
     return detector.readout(preds, visual.features, rect, visual.back)
 
 
+def canonical_hash(tensors):
+    # Explicit packed storage handles channels-last tensors with singleton
+    # dimensions whose ordinary contiguous() can retain a non-unit stride.
+    packed = {name: torch.empty(value.shape, dtype=value.dtype, device="cpu").copy_(value.detach())
+              for name, value in tensors.items()}
+    return state_sha(packed)
+
+
+def frozen_hashes(detector, models):
+    return {"e10": canonical_hash(detector.state_dict()),
+            **{f"t1_eval_r{steps}": canonical_hash({
+                name: value for name, value in model.state_dict().items()
+                if not name.startswith("detector.")
+            }) for steps, model in models.items()}}
+
+
 def max_delta(a, b):
     return max(float((x[key].float() - y[key].float()).abs().max())
                for x, y in zip(a, b, strict=True) for key in ("cls", "box_logits", "box", "points"))
@@ -125,6 +141,8 @@ def main():
     parser.add_argument("--vid-root", type=Path, default=VID_VAL)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--revision", required=True, help="Git revision of the deployed source archive")
+    parser.add_argument("--verify-predictions-from", type=Path,
+                        help="Replay the complete predictions against an audited run without recomputing its diagnostics")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     torch.set_num_threads(1)
@@ -151,6 +169,11 @@ def main():
     first = read_rgb(sequences[0][1][0][1])
     canvas = eval_geometry(first.shape[:2], DET_HW).padded_hw
     detector, models, hidden, receipt = load_models(args, canvas, device)
+    expected_state_hashes = {"e10": E10_STATE_SHA, "t1_eval_r1": receipt["trained_state_sha256"],
+                             "t1_eval_r4": receipt["trained_state_sha256"]}
+    pre_hashes = frozen_hashes(detector, models)
+    if pre_hashes != expected_state_hashes:
+        raise ValueError("Deployed E10 or T1 weight bytes differ from the locked checkpoints")
     modes = {name: dict(relax_steps_eval=steps, state_policy=policy,
                         iteration_ablation=steps == 4)
              for name, (steps, policy) in MODES.items()}
@@ -164,6 +187,7 @@ def main():
             REPO/"video_readiness/vid_class_score.m")},
         "e10_checkpoint_sha256": E10_EXPORT_SHA, "e10_ema_state_sha256": E10_STATE_SHA,
         "t1_checkpoint_sha256": T1_SHA, "t1_state_sha256": receipt["trained_state_sha256"],
+        "pre_inference_state_hashes": pre_hashes,
         "hidden_channels": hidden, "train_canvas": receipt["identity"]["canvas"],
         "visible_hw": DET_HW, "padded_hw": canvas, "injection_site": "fpn_post_p5",
         "relax_steps_train": TRAIN_RELAX, "modes": modes, "batch": 1,
@@ -185,9 +209,12 @@ def main():
     checks = {}
     completed = 0
     seen = set()
+    prediction_hashes = {name: {} for name in modes}
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16), ExitStack() as stack:
-        state_log = stack.enter_context((args.output / "state_diagnostics.jsonl").open("x"))
-        level_log = stack.enter_context((args.output / "level_rows.jsonl").open("x"))
+        state_log = level_log = None
+        if args.verify_predictions_from is None:
+            state_log = stack.enter_context((args.output / "state_diagnostics.jsonl").open("x"))
+            level_log = stack.enter_context((args.output / "level_rows.jsonl").open("x"))
         for sequence, frames in sequences:
             states = {}
             with ExitStack() as sequence_stack:
@@ -197,9 +224,11 @@ def main():
                     image, rect, geometry = sample_geometry(path, DET_HW, device)
                     visual = models[1].encode_visual(image, rect)
                     base_raw = dense_head(detector, visual, rect)
-                    diagnose = (sequence, frame) in selected
-                    if diagnose:
+                    fixed_frame = (sequence, frame) in selected
+                    diagnose = fixed_frame and level_log is not None
+                    if fixed_frame:
                         seen.add((sequence, frame))
+                    if diagnose:
                         gt, integral = gt_for_frame(args.vid_root/"annotations"/f"{sequence}.txt", frame, geometry)
                     current = {}
                     for name, (steps, policy) in MODES.items():
@@ -234,7 +263,8 @@ def main():
                                     checks[sequence][f"cold_carry_r{steps}_max_abs"] = delta
                                 if diagnose:
                                     record["cold_carry_raw_max_abs"] = delta
-                            state_log.write(json.dumps(record, allow_nan=False) + "\n")
+                            if state_log is not None:
+                                state_log.write(json.dumps(record, allow_nan=False) + "\n")
                         top = topk_static(raw, rect)
                         if diagnose:
                             pred, keep = nms_trace(top, geometry)
@@ -250,11 +280,26 @@ def main():
                     completed += 1
                     if completed % 100 == 0:
                         atomic_json(args.output / "progress.json", dict(frames=completed, sequence=sequence))
-    if completed != 2846 or seen != set(selected) or state_sha(detector.state_dict()) != E10_STATE_SHA:
-        raise RuntimeError("Incomplete VID evaluation or mutable frozen detector")
+            for name in modes:
+                local_name = f"{sequence}.txt"
+                value = digest(args.output / "predictions" / name / local_name)
+                prediction_hashes[name][local_name] = value
+                if args.verify_predictions_from is not None:
+                    original = args.verify_predictions_from / name / local_name
+                    if value != digest(original):
+                        raise RuntimeError(f"Verification replay prediction differs: {name}/{local_name}")
+    if completed != 2846 or seen != set(selected):
+        raise RuntimeError("Incomplete VID evaluation")
+    atomic_json(args.output / "prediction_hashes.json", prediction_hashes)
+    post_hashes = frozen_hashes(detector, models)
+    if post_hashes != pre_hashes:
+        raise RuntimeError("E10 or T1 frozen weights changed during evaluation")
     atomic_json(args.output / "inference_contract.json", dict(passed=True, frames=completed,
                  diagnostics=len(seen), checks=checks, first_frame_tolerance=0,
-                 state_resets="carry at video boundary; cold at every frame", frozen_weights_unchanged=True))
+                 state_resets="carry at video boundary; cold at every frame",
+                 frozen_weights_unchanged=True, before=pre_hashes, after=post_hashes,
+                 replay_of=str(args.verify_predictions_from) if args.verify_predictions_from else None,
+                 prediction_bytes_verified=args.verify_predictions_from is not None))
     atomic_json(args.output / "progress.json", dict(frames=completed, status="complete"))
 
 
