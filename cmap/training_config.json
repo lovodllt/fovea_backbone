@@ -1,0 +1,22 @@
+{
+  "phase": "static full-image development training recipe",
+  "seed": 215,
+  "arms": {"quality_disabled": false, "quality_enabled": true},
+  "train_images": 6174,
+  "development_images": 548,
+  "geometry": {"visible_hw": [768, 1344], "padded_hw": [768, 1344], "preprocess": "existing VisDrone full-image letterbox and RGB mean/std", "augmentation": "deterministic horizontal flip from seed, epoch and image ID; p=0.5"},
+  "data_order": "Same seeded epoch-wise shuffle of the approved training IDs in both arms. Retain the final tail batch; weight accumulation by its actual sample count.",
+  "epochs": 36,
+  "native_global_microbatch": 16,
+  "effective_global_batch": 16,
+  "gradient_accumulation": 1,
+  "updates_per_epoch": 386,
+  "total_optimizer_updates_per_arm": 13896,
+  "optimizer": {"name": "AdamW", "lr": 0.0003, "weight_decay": 0.05, "betas": [0.9, 0.999]},
+  "schedule": {"warmup_updates": 1000, "warmup_start_lr": 0.000003, "decay": "cosine", "minimum_lr": 0.000003},
+  "precision": {"forward": "BF16 autocast", "weights_and_ledger": "FP32", "gradient_scaler": false},
+  "gradient_clip_norm": 1.0,
+  "ema": {"decay": 0.999, "update": "after successful optimizer updates"},
+  "validation": {"every_epochs": 1, "selection": "Fixed epoch 36 EMA for the paired main comparison", "dataset": "complete DET-val development"},
+  "physical_batch_capacity": "Planned global native microbatch. Production device memory and throughput need a real batch probe before the long-run launch."
+}

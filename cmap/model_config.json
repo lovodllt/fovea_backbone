@@ -1,0 +1,16 @@
+{
+  "model": "CMAP static detector",
+  "parameter_count": 23003867,
+  "backbone": {"name": "torchvision resnet34", "initialization": "random, no pretrained weights", "output_channels": [64, 128, 256, 512]},
+  "levels": {"strides": [4, 8, 16, 32], "channels": [128, 128, 128, 128]},
+  "rounds": 2,
+  "weight_sharing": "One dynamic block per level, shared over rounds. Detection head shared across levels. Identical model and state tensors across paired arms.",
+  "semantic_topology": "Top-down nearest-neighbour propagation of the masked backbone pyramid, before dynamic rounds. No recurrent features or mass enter this path.",
+  "quality_topology": "Same-level eight neighbours plus one self, masked endpoints. Gaussian bandwidth equals level stride. Source directional progress added in logit space.",
+  "boundary_path": "Old features and current evidence neighbour differences weighted by 1 minus raw affinity, averaged by valid external-neighbour count.",
+  "mass_epsilon": 1e-8,
+  "retention_initial_value": 0.8,
+  "head": {"classes": 10, "tower_depth": 2, "geometry": "signed center offsets and positive softplus half sizes in stride units", "quality": "sigmoid trained against detached IoU"},
+  "assignment": {"fcos_max_edge_ranges_px": [32, 64, 128], "center_sampling_radius_strides": 1.5, "collision_policy": "Smallest area first for center sampling. Unmatched validated GT receives the closest spare valid point, preferring its scale and preserving one point for every already matched GT."},
+  "loss": {"focal_cls": 1.0, "giou": 2.0, "iou_quality_bce": 1.0, "center_aux_stride_normalized_smooth_l1": 0.25}
+}
